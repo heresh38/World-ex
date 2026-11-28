@@ -157,6 +157,30 @@ namespace
 	/** Smooth in and out. */
 	float Ease(float T) { T = FMath::Clamp(T, 0.0f, 1.0f); return T * T * (3.0f - 2.0f * T); }
 
+	/** A panel with DEPTH (the owner, 2026-11-28: "do a major update to hud as it is not good enough and too flat"): a
+	 *  halo of its light round it, a heavier bevel, a hairline a step inside its rim, faint scan lines down it. */
+	FGlassStyle Deep(const FLinearColor& Light, float Halo = 0.22f)
+	{
+		FGlassStyle St;
+		St.Glow = Light;
+		St.HaloA = Halo;
+		St.HaloW = 13.0f;
+		St.Bevel = 3.0f;
+		St.InnerLine = 0.14f;
+		St.Scan = 1.0f;
+		return St;
+	}
+
+	/** Corner brackets standing a step off a box: a second frame in front of a panel. */
+	void Brackets(FPainter& P, float X, float Y, float W, float H, float Len, float Off, const FLinearColor& Col, float T)
+	{
+		const float X0 = X - Off, Y0 = Y - Off, X1 = X + W + Off, Y1 = Y + H + Off;
+		P.Stroke({ FVector2D(X0, Y0 + Len), FVector2D(X0, Y0), FVector2D(X0 + Len, Y0) }, Col, T, false);
+		P.Stroke({ FVector2D(X1 - Len, Y0), FVector2D(X1, Y0), FVector2D(X1, Y0 + Len) }, Col, T, false);
+		P.Stroke({ FVector2D(X1, Y1 - Len), FVector2D(X1, Y1), FVector2D(X1 - Len, Y1) }, Col, T, false);
+		P.Stroke({ FVector2D(X0 + Len, Y1), FVector2D(X0, Y1), FVector2D(X0, Y1 - Len) }, Col, T, false);
+	}
+
 	const FSORarityInfo* RarityOf(int32 Rarity)
 	{
 		const USOLootTables* Tables = USOLootLibrary::GetTables();
@@ -366,6 +390,11 @@ void ASOHUD::DrawElement(const FLayout& L, const FSOHudElementLayout& E, const T
 	FLayout LE = L;
 	LE.S = L.S * FMath::Max(E.Scale, 0.1f);
 	FVector2D Off = E.Offset * L.S;
+	// (the sway: the corners' elements whole, the middle's a little over half: as a pane curved round the eyes moves)
+	{
+		const FVector2D From = ArriveFrom(FName(Name));
+		Off += Sway * (FMath::Abs(From.X) > 0.5f ? 1.0f : 0.55f) * L.S;
+	}
 	// arriving: in from its own edge, a little past its place and back (an ease out with a small overshoot)
 	bool bArriving = false;
 	if (const FArrival* Arr = Arrivals.Find(FName(Name)))
@@ -674,8 +703,8 @@ void ASOHUD::DrawMinimap(const FLayout& L)
 	const FGlass Pane = MakeGlass(P, S);
 	// the owner's screens: a radar dish in the corner, dark and clear, a thin cyan rim lit from inside and nothing
 	// else round it; 14 % smaller than the last round's
-	const FVector2D C(L.X0 + 110.0f * S, 110.0f * S);
-	const float R = 72.0f * S;
+	const FVector2D C(L.X0 + 122.0f * S, 122.0f * S);
+	const float R = 82.0f * S;
 	// a 300 m window round the player, north up; the window stops at the map's edges (no wrapping), so near an edge
 	// the player stands off the middle
 	const float Window = FMath::Min(1.0f, 30000.0f / FMath::Max(Info->HalfSize * 2.0f, 1.0f));
@@ -685,24 +714,42 @@ void ASOHUD::DrawMinimap(const FLayout& L)
 	auto OnMap = [&](const FVector& World) { return C + (Info->WorldToMap(World) - UVc) / UVPerPx; };
 
 	{
-		FGlassStyle Dish;
+		// (a dish with a lit rim: its light inside the rim and round it, a bevel that catches the light)
+		FGlassStyle Dish = Deep(Cyan, 0.24f);
 		Dish.FillA = A(Glass, 0.72f);
 		Dish.FillB = A(GlassDeep, 0.82f);
-		Dish.Glow = Cyan;
-		Dish.GlowA = 0.32f;
-		Dish.GlowW = 7.0f * S;
-		Dish.Edge = A(Cyan, 0.85f);
-		Dish.EdgeT = 1.3f * S;
-		Dish.ShadowOff = 4.0f * S;
-		Dish.ShadowBlur = 8.0f * S;
-		Dish.ShadowA = 0.35f;
+		Dish.GlowA = 0.36f;
+		Dish.GlowW = 8.0f * S;
+		Dish.Edge = A(Cyan, 0.9f);
+		Dish.EdgeT = 1.5f * S;
+		Dish.HaloW = 11.0f;
+		Dish.Bevel = 3.5f;
+		Dish.InnerLine = 0.0f;
+		Dish.Scan = 0.0f;
+		Dish.ShadowOff = 6.0f * S;
+		Dish.ShadowBlur = 10.0f * S;
+		Dish.ShadowA = 0.4f;
 		Pane.Disc(C, R + 3.0f * S, Dish);
 	}
-	Reserve(C.X - R - 12.0f * S, C.Y - R - 32.0f * S, 2.0f * R + 24.0f * S, 2.0f * R + 32.0f * S + 50.0f * S);
+	Reserve(C.X - R - 16.0f * S, C.Y - R - 34.0f * S, 2.0f * R + 32.0f * S, 2.0f * R + 34.0f * S + 56.0f * S);
 	// the picture, dark, fading into the rim; a faint second ring outside
 	P.TexturedDisc(C, R, Map->GetResource(), UVc, UVPerPx, FLinearColor(0.42f, 0.52f, 0.68f, 0.78f));
 	P.Ring(C, R * 0.80f, R, FLinearColor(0, 0, 0, 0), FLinearColor(0.0f, 0.004f, 0.012f, 0.75f));
-	P.Ring(C, R + 7.5f * S, R + 8.5f * S, A(Line, 0.28f), A(Line, 0.28f));
+	// a second ring a step outside it, broken at the four points, a tick every fifteen degrees between
+	for (int32 i = 0; i < 4; ++i)
+	{
+		const float Mid = FMath::DegreesToRadians(45.0f + i * 90.0f), Half = FMath::DegreesToRadians(33.0f);
+		P.Ring(C, R + 10.5f * S, R + 11.8f * S, A(Line, 1.2f), A(Line, 1.2f), Mid - Half, Mid + Half, 24);
+	}
+	for (int32 i = 0; i < 24; ++i)
+	{
+		if (i % 6 != 0)
+		{
+			const float T = FMath::DegreesToRadians(i * 15.0f);
+			const FVector2D D(FMath::Cos(T), FMath::Sin(T));
+			P.Segment(C + D * (R + 5.0f * S), C + D * (R + (i % 3 == 0 ? 8.5f : 7.0f) * S), A(Line, i % 3 == 0 ? 1.3f : 0.8f), 1.0f * S);
+		}
+	}
 
 	// where the player looks: a soft, lighter cone
 	const float Yaw = FMath::DegreesToRadians(Player->GetControlRotation().Yaw);
@@ -785,17 +832,17 @@ void ASOHUD::DrawMinimap(const FLayout& L)
 	{
 		const float T = FMath::DegreesToRadians(i * 90.0f - 90.0f);
 		const FVector2D D(FMath::Cos(T), FMath::Sin(T));
-		P.Segment(C + D * (R + 4.5f * S), C + D * (R + 8.5f * S), A(Line, 0.8f), 1.2f * S);
+		P.Segment(C + D * (R + 4.5f * S), C + D * (R + 12.0f * S), A(Line, 2.0f), 1.3f * S);
 	}
-	P.Segment(C + FVector2D(0.0f, -(R + 4.5f * S)), C + FVector2D(0.0f, -(R + 8.5f * S)), Gold, 1.4f * S);
+	P.Segment(C + FVector2D(0.0f, -(R + 4.5f * S)), C + FVector2D(0.0f, -(R + 12.0f * S)), Gold, 1.6f * S);
 	P.Flush();
 	Type.Face = EFace::Cond;
-	Type.DrawCentred(TEXT("N"), C.X, C.Y - R - 24.0f * S, Type.Medium, 1.1f * S, Gold);
+	Type.DrawCentred(TEXT("N"), C.X, C.Y - R - 29.0f * S, Type.Medium, 1.1f * S, Gold);
 	Type.Face = EFace::Auto;
 
 	// the area's name, and where in it (the nearest important place within 400 m, or the operation's stage): the
 	// name in bright tracked capitals, the place dim and smaller under it, both left-aligned with the dish
-	const float NameX = C.X - R - 2.0f * S, NameY = C.Y + R + 20.0f * S;
+	const float NameX = C.X - R - 2.0f * S, NameY = C.Y + R + 24.0f * S;
 	Type.Label(Info->AreaName.ToString(), NameX, NameY, Type.Medium, 1.15f * S, Ink, 3.0f * S);
 	FString Where;
 	if (const ASOOperation* Op = ASOOperation::Get(this); Op && Op->GetStage() && Op->GetState() == ESOOperationState::Active)
@@ -953,10 +1000,11 @@ void ASOHUD::DrawObjective(const FLayout& L)
 	}
 	}
 	{
-		FGlassStyle St;
-		St.Glow = Gold;
-		St.GlowA = 0.2f;
+		FGlassStyle St = Deep(Gold, 0.2f);
+		St.GlowA = 0.22f;
 		St.GlowW = 22.0f * S;
+		St.ShadowOff = 6.0f * S;
+		St.ShadowBlur = 10.0f * S;
 		Pane.Plate4(X, Y, W, H, 9.0f * S, St);
 		Reserve(X, Y, W, H);
 	}
@@ -1009,12 +1057,15 @@ void ASOHUD::DrawConditions(const FLayout& L)
 		const float Pulse = Left > 0.0f && Left < 1.5f ? 0.6f + 0.4f * FMath::Abs(FMath::Sin(L.Now * 8.0f)) : 1.0f;
 		const FRegion Cell(X - Side, Y, Side, Side);
 		{
-			FGlassStyle St;
-			St.Glow = Cnd.Color;
-			St.GlowA = 0.45f * Pulse;
-			St.GlowW = 8.0f * S;
+			FGlassStyle St = Deep(Cnd.Color, 0.3f * Pulse);
+			St.GlowA = 0.5f * Pulse;
+			St.GlowW = 9.0f * S;
 			St.Edge = A(Cnd.Color, 0.9f * Pulse);
 			St.EdgeT = 1.2f * S;
+			St.HaloW = 8.0f;
+			St.Bevel = 2.4f;
+			St.InnerLine = 0.0f;
+			St.Scan = 0.0f;
 			St.ShadowOff = 3.0f * S;
 			St.ShadowBlur = 5.0f * S;
 			Pane.Plate4(Cell.X, Cell.Y, Cell.W, Cell.H, 5.0f * S, St);
@@ -1360,55 +1411,99 @@ void ASOHUD::DrawVitals(const FLayout& L)
 	const FGlass Pane = MakeGlass(P, S);
 	const USOInventoryComponent* Inventory = FeedInventory.Get();
 	const FLinearColor KitLight = Player->GetAbilityColor();
-	const FVector2D E(L.X0 + 78.0f * S, L.H - 88.0f * S);
-	const float R = 40.0f * S;
-	Reserve(L.X0 + 30.0f * S, L.H - 136.0f * S, 336.0f * S, 126.0f * S);
+	// The owner's second screen: a round GAUGE in the corner, the shield an arc round it and the health an arc inside
+	// that, the kit's emblem in its well, the level a gold badge in its open foot; beside it each number big with its
+	// word after it, and under each a leaning bar lit like a tube. (Until 2026-11-28 a small diamond and two thin bars:
+	// the owner, "not good enough and too flat".)
+	const FVector2D E(L.X0 + 104.0f * S, L.H - 112.0f * S);
+	const float R = 60.0f * S;
+	Reserve(L.X0 + 28.0f * S, L.H - 188.0f * S, 446.0f * S, 182.0f * S);
 	const float HealthFrac = Player->GetHealth() / FMath::Max(Player->GetMaxHealth(), 1.0f);
+	const bool bShield = Player->GetMaxShield() > 0.0f;
+	const float ShieldFrac = bShield ? Player->GetShield() / Player->GetMaxShield() : 0.0f;
 	const bool bLow = HealthFrac < 0.35f;
 	const float LowPulse = bLow ? 0.7f + 0.3f * FMath::Abs(FMath::Sin(L.Now * 5.0f)) : 1.0f;
-	const FLinearColor HealthCol = bLow ? A(Hurt, LowPulse) : FLinearColor(0.86f, 0.30f, 0.28f);   // a muted red
+	const FLinearColor HealthCol = bLow ? A(Hurt, LowPulse) : FLinearColor(0.90f, 0.28f, 0.26f);   // a muted red
+	const FLinearColor Mood = bLow ? A(Hurt, LowPulse) : KitLight;
 
-	// the owner's screens: the emblem a diamond of graphite with a cyan rim and the kit's light in it, the broken
-	// orbit at its heart; nothing behind the bars but their troughs
+	// the gauge's body: a dark dish, its light round it
 	{
-		FGlassStyle St;
-		St.Edge = A(Cyan, 0.9f);
-		St.EdgeT = 1.5f * S;
-		St.Glow = KitLight;
-		St.GlowA = 0.4f;
-		St.GlowW = 12.0f * S;
-		St.ShadowOff = 5.0f * S;
-		St.ShadowBlur = 8.0f * S;
-		Pane.Diamond(E, R, R, St);
+		FGlassStyle St = Deep(Mood, bLow ? 0.36f : 0.2f);
+		St.FillA = A(Glass, 0.78f);
+		St.FillB = A(GlassDeep, 0.9f);
+		St.Edge = A(Line, 0.55f);
+		St.EdgeT = 1.2f * S;
+		St.Scan = 0.0f;
+		St.ShadowOff = 6.0f * S;
+		St.ShadowBlur = 10.0f * S;
+		Pane.Disc(E, R + 9.0f * S, St);
 	}
-	P.Stroke(Diamond(E, R * 0.80f, R * 0.80f), A(KitLight, 0.5f), 1.0f * S);
-	OrbitMark(P, E, 13.0f * S, bLow ? A(Hurt, LowPulse) : Ink, 2.0f * S);
-	// the level: a gold badge under the emblem (the owner's brief: more prominent), its word beside it
-	const FVector2D LB(E.X, E.Y + R + 17.0f * S);
-	if (Inventory)
-	{
-		FGlassStyle B;
-		B.FillA = A(Mix(Gold, GlassDeep, 0.78f), 0.95f);
-		B.FillB = A(GlassDeep, 0.95f);
-		B.Edge = A(Gold, 0.95f);
-		B.EdgeT = 1.2f * S;
-		B.Glow = Gold;
-		B.GlowA = 0.3f;
-		B.GlowW = 6.0f * S;
-		B.ShadowOff = 3.0f * S;
-		B.ShadowBlur = 4.0f * S;
-		Pane.Diamond(LB, 15.0f * S, 15.0f * S, B);
-	}
-	// the bars: the shield cyan, the health a muted red, each with its mark and word above it and its number at its
-	// end
-	const float BX = E.X + R + 20.0f * S, BW = 210.0f * S, BH = 10.0f * S;
-	const float ShieldY = L.H - 108.0f * S, HealthY = L.H - 76.0f * S;
-	const bool bShield = Player->GetMaxShield() > 0.0f;
+	// the arcs: open at the foot, filling clockwise from the lower left over the top
+	const float From = 138.0f, To = 402.0f, Thick = 8.0f * S;
 	if (bShield)
 	{
-		Pane.Bar(BX, ShieldY, BW, BH, Player->GetShield() / Player->GetMaxShield(), A(Cyan, 0.95f), GlassDeep, 1.0f * S);
+		Pane.Arc(E, R, Thick, From, To, ShieldFrac, A(Cyan, 0.97f), A(GlassDeep, 0.95f));
 	}
-	Pane.Bar(BX, HealthY, BW, BH, HealthFrac, HealthCol, GlassDeep, 1.0f * S);
+	Pane.Arc(E, R - Thick - 4.0f * S, Thick, From, To, HealthFrac, HealthCol, A(GlassDeep, 0.95f), 1.0f, bLow ? 0.5f : 0.34f);
+	// a mark round the rim for every tenth of them
+	for (int32 i = 0; i <= 10; ++i)
+	{
+		const float T = FMath::DegreesToRadians(From + (To - From) * i / 10.0f);
+		const FVector2D D(FMath::Cos(T), FMath::Sin(T));
+		P.Segment(E + D * (R + 2.5f * S), E + D * (R + (i % 5 == 0 ? 7.0f : 5.0f) * S), A(Line, i % 5 == 0 ? 2.0f : 1.1f), 1.0f * S);
+	}
+	P.Flush();
+	// the well in its middle: the kit's light in it, the broken orbit at its heart
+	{
+		FGlassStyle St = Deep(Mood, 0.0f);
+		St.FillA = A(Mix(Mood, GlassDeep, 0.86f), 0.95f);
+		St.FillB = A(GlassDeep, 0.96f);
+		St.Edge = A(bLow ? Hurt : Cyan, 0.85f);
+		St.EdgeT = 1.3f * S;
+		St.GlowA = 0.5f;
+		St.GlowW = 14.0f * S;
+		St.InnerLine = 0.2f;
+		St.Scan = 0.0f;
+		St.ShadowA = 0.0f;
+		St.bQuiet = true;
+		Pane.Disc(E, R - 2.0f * Thick - 9.0f * S, St);
+	}
+	Pane.Light(E, 22.0f * S, Mood, 0.3f);
+	OrbitMark(P, E, 14.0f * S, A(Mood, 0.4f), 5.0f * S);       // (its own glow under it)
+	OrbitMark(P, E, 14.0f * S, bLow ? A(Hurt, LowPulse) : Ink, 2.2f * S);
+	P.Flush();
+	// the level: a gold badge in the gauge's open foot
+	const FVector2D LB(E.X, E.Y + R - 7.0f * S);
+	if (Inventory)
+	{
+		FGlassStyle B = Deep(Gold, 0.3f);
+		B.FillA = A(Mix(Gold, GlassDeep, 0.74f), 0.97f);
+		B.FillB = A(GlassDeep, 0.97f);
+		B.Edge = A(Gold, 0.95f);
+		B.EdgeT = 1.2f * S;
+		B.HaloW = 7.0f;
+		B.Bevel = 2.0f;
+		B.InnerLine = 0.0f;
+		B.Scan = 0.0f;
+		B.ShadowOff = 3.0f * S;
+		B.ShadowBlur = 4.0f * S;
+		B.bQuiet = true;
+		Pane.Diamond(LB, 14.0f * S, 14.0f * S, B);
+	}
+
+	// beside the gauge: each number big, its word after it, a leaning bar under it; the health's row a step in, as the
+	// gauge's round side lets it
+	const float BX = E.X + R + 32.0f * S, BW = 226.0f * S, BH = 9.0f * S, Lean = 7.0f * S;
+	const float ShieldY = bShield ? E.Y - 68.0f * S : -1.0f, HealthY = bShield ? E.Y - 8.0f * S : E.Y - 32.0f * S;
+	const float BarDown = 42.0f * S;                             // (a number's box is taller than its figures: clear of it)
+	const float HX = BX - 8.0f * S;
+	if (bShield)
+	{
+		Pane.Light(FVector2D(BX + 24.0f * S, ShieldY + 17.0f * S), 34.0f * S, Cyan, 0.15f);
+		Pane.Bar(BX, ShieldY + BarDown, BW, BH, ShieldFrac, A(Cyan, 0.97f), A(GlassDeep, 0.95f), 1.0f * S, 1.0f, 0.0f, 0.0f, 0.35f, 1, 0.4f, Lean);
+	}
+	Pane.Light(FVector2D(HX + 24.0f * S, HealthY + 17.0f * S), 34.0f * S, HealthCol, bLow ? 0.3f : 0.15f);
+	Pane.Bar(HX, HealthY + BarDown, BW, BH, HealthFrac, HealthCol, A(GlassDeep, 0.95f), 1.0f * S, 1.0f, 0.0f, 0.0f, 0.35f, 1, bLow ? 0.55f : 0.4f, Lean);
 	// the level's progress: a thin gold line under the health bar, eased toward the real fill (a kill is SEEN to
 	// fill it); at a level-up it runs to the end, flares, and starts again from nothing
 	const USOProgressionTable& Rules = USOProgressionTable::Get();
@@ -1427,32 +1522,24 @@ void ASOHUD::DrawVitals(const FLayout& L)
 		}
 		XpShown += ((bFilling ? 1.0f : XpFrac) - XpShown) * (1.0f - FMath::Exp(-9.0f * HudDt));
 		const float Flare = LevelAge >= 0.0f && LevelAge < 0.8f ? 1.0f - LevelAge / 0.8f : 0.0f;
-		Pane.Bar(BX, HealthY + BH + 7.0f * S - Flare * 1.0f * S, BW, (2.5f + 2.0f * Flare) * S, XpShown, A(Gold, 0.85f + 0.15f * Flare), GlassDeep, 0.5f * S, 0.9f, 0.0f, 0.0f, 0.0f);
-	}
-	// the marks before the words: a small shield, a cross
-	{
-		const FVector2D SM(BX + 5.0f * S, ShieldY - 8.0f * S), HM(BX + 5.0f * S, HealthY - 8.0f * S);
-		const float M = 4.0f * S;
-		if (bShield)
-		{
-			P.Stroke({ SM + FVector2D(-M, -M * 0.7f), SM + FVector2D(0, -M), SM + FVector2D(M, -M * 0.7f), SM + FVector2D(M * 0.85f, M * 0.1f), SM + FVector2D(0, M), SM + FVector2D(-M * 0.85f, M * 0.1f) }, A(Dim, 0.9f), 1.1f * S, true);
-		}
-		P.Segment(HM + FVector2D(-M, 0), HM + FVector2D(M, 0), A(Dim, 0.9f), 1.4f * S);
-		P.Segment(HM + FVector2D(0, -M), HM + FVector2D(0, M), A(Dim, 0.9f), 1.4f * S);
+		Pane.Bar(HX - 3.0f * S, HealthY + BarDown + BH + 6.0f * S - Flare * 1.0f * S, BW, (2.5f + 2.0f * Flare) * S, XpShown, A(Gold, 0.85f + 0.15f * Flare), GlassDeep, 0.5f * S, 0.9f,
+			0.0f, 0.0f, 0.0f, 1, 0.25f + 0.4f * Flare, 2.0f * S);
 	}
 	P.Flush();
 	// the words
+	Type.Face = EFace::Auto;
 	if (bShield)
 	{
-		Type.Label(TEXT("Shield"), BX + 14.0f * S, ShieldY - 14.0f * S, Type.Small, 0.95f * S, Dim, 2.2f * S);
-		Type.Number(FString::Printf(TEXT("%d"), FMath::CeilToInt(Player->GetShield())), BX + BW + 10.0f * S, ShieldY - 6.0f * S, Type.Large, 1.0f * S, Ink);
+		const float NW = Type.Number(FString::Printf(TEXT("%d"), FMath::CeilToInt(Player->GetShield())), BX, ShieldY, Type.Large, 1.5f * S, Ink);
+		Type.Label(TEXT("Shield"), BX + NW + 9.0f * S, ShieldY + 17.0f * S, Type.Small, 1.0f * S, A(Cyan, 0.9f), 2.4f * S);
 	}
-	Type.Label(TEXT("Health"), BX + 14.0f * S, HealthY - 14.0f * S, Type.Small, 0.95f * S, Dim, 2.2f * S);
-	Type.Number(FString::Printf(TEXT("%d"), FMath::CeilToInt(Player->GetHealth())), BX + BW + 10.0f * S, HealthY - 6.0f * S, Type.Large, 1.0f * S, bLow ? A(Hurt, LowPulse) : Ink);
+	{
+		const float NW = Type.Number(FString::Printf(TEXT("%d"), FMath::CeilToInt(Player->GetHealth())), HX, HealthY, Type.Large, 1.5f * S, bLow ? A(Hurt, LowPulse) : Ink);
+		Type.Label(TEXT("Health"), HX + NW + 9.0f * S, HealthY + 17.0f * S, Type.Small, 1.0f * S, bLow ? A(Hurt, LowPulse) : A(HealthCol, 0.95f), 2.4f * S);
+	}
 	if (Inventory)
 	{
-		Type.Number(FString::FromInt(Inventory->GetLevel()), LB.X, LB.Y - 7.0f * S, Type.Medium, 1.1f * S, Gold, 0.5f);
-		Type.Label(TEXT("Level"), LB.X + 20.0f * S, LB.Y - 5.0f * S, Type.Small, 0.8f * S, A(Gold, 0.85f), 1.8f * S);
+		Type.Number(FString::FromInt(Inventory->GetLevel()), LB.X, LB.Y - 7.0f * S, Type.Medium, 1.05f * S, Gold, 0.5f);
 	}
 }
 
@@ -1476,9 +1563,9 @@ void ASOHUD::DrawAbilities(const FLayout& L)
 	const bool bUltFull = UltFrac >= 0.995f;
 	// the owner's second screen: the three cells in a row (a fifth bigger than the last round's), each key in a
 	// small badge under its cell; under the row the ultimate, a gold diamond between two bars that fill out from it
-	const float Y = L.H - 118.0f * S;
-	const float R = 26.0f * S, Gap = 72.0f * S;
-	Reserve(L.CX - 186.0f * S, L.H - 150.0f * S, 372.0f * S, 140.0f * S);
+	const float Y = L.H - 122.0f * S;
+	const float R = 28.0f * S, Gap = 76.0f * S;
+	Reserve(L.CX - 214.0f * S, L.H - 158.0f * S, 428.0f * S, 150.0f * S);
 	const ESOAbilitySlot Order[] = { ESOAbilitySlot::Grenade, ESOAbilitySlot::Melee, ESOAbilitySlot::Class };
 	auto KeyBadge = [&](const FVector2D& At, const TCHAR* Key, const FLinearColor& Col, bool bLit)
 	{
@@ -1511,33 +1598,31 @@ void ASOHUD::DrawAbilities(const FLayout& L)
 		bSlotWasReady[i] = bReady;
 		const FVector2D C(L.CX + (k - 1) * Gap, Y);
 		{
-			FGlassStyle St;
-			St.Glow = KitLight;
-			St.GlowA = bReady ? 0.5f : 0.0f;
-			St.GlowW = 12.0f * S;
+			// (a ready cell is LIT: its light inside it and round it, its rim bright toward the light)
+			FGlassStyle St = Deep(KitLight, bReady ? 0.3f : 0.0f);
+			St.GlowA = bReady ? 0.55f : 0.0f;
+			St.GlowW = 13.0f * S;
 			St.Edge = bReady ? A(KitLight, 0.95f) : (bJammed ? A(Hurt, 0.8f) : A(Line, 0.6f));
-			St.EdgeT = 1.3f * S;
-			St.ShadowOff = 4.0f * S;
-			St.ShadowBlur = 6.0f * S;
+			St.EdgeT = 1.4f * S;
+			St.HaloW = 10.0f;
+			St.InnerLine = bReady ? 0.2f : 0.1f;
+			St.Scan = 0.0f;
+			St.ShadowOff = 5.0f * S;
+			St.ShadowBlur = 8.0f * S;
 			Pane.HexUp(C, R, St);
 			if (!bReady && Cooldown > 0.0f)
 			{
 				// the cooldown coming back: a ring round the cell, filling clockwise from the top
-				FGlassStyle Track;
-				Track.FillA = Track.FillB = A(Line, 0.2f);
-				Track.Edge = A(Line, 0.0f);
-				Track.ShadowA = 0.0f;
-				Pane.Ring(C, R + 5.5f * S, 2.4f * S, -90.0f, 270.0f, Track);
-				FGlassStyle Arc;
-				Arc.FillA = Arc.FillB = A(KitLight, 0.95f);
-				Arc.Edge = A(KitLight, 0.0f);
-				Arc.ShadowA = 0.0f;
-				Pane.Ring(C, R + 5.5f * S, 2.4f * S, -90.0f, -90.0f + 360.0f * FMath::Clamp(1.0f - Left / Cooldown, 0.0f, 0.999f), Arc);
+				Pane.Arc(C, R + 6.5f * S, 3.2f * S, -90.0f, 270.0f, FMath::Clamp(1.0f - Left / Cooldown, 0.0f, 0.999f), A(KitLight, 0.95f), A(Line, 0.5f), 1.0f, 0.4f);
 			}
 		}
 		// its mark; dim and behind the count while it cools
 		const bool bCooling = !bReady && Left > 0.0f;
-		SlotGlyph(P, Slot, C, 11.0f * S, bReady ? Ink : A(Dim, bCooling ? 0.22f : 0.55f), 1.8f * S);
+		if (bReady)
+		{
+			SlotGlyph(P, Slot, C, 12.0f * S, A(KitLight, 0.3f), 5.0f * S);   // (its own glow under it)
+		}
+		SlotGlyph(P, Slot, C, 12.0f * S, bReady ? Ink : A(Dim, bCooling ? 0.22f : 0.55f), 1.9f * S);
 		if (bJammed)
 		{
 			ConditionGlyph(P, 4, C, 9.0f * S, A(Hurt, 0.9f), 2.0f * S);
@@ -1574,22 +1659,27 @@ void ASOHUD::DrawAbilities(const FLayout& L)
 			}
 			bUltimateWasReady = bReady;
 			const FVector2D C(L.CX, L.H - 44.0f * S);
-			const float UR = 18.0f * S, BarW = 118.0f * S, BarH = 5.0f * S;
+			const float UR = 21.0f * S, BarW = 142.0f * S, BarH = 7.0f * S;
 			const float Pulse = bReady ? 0.75f + 0.25f * FMath::Abs(FMath::Sin(L.Now * 3.0f)) : 1.0f;
 			const FLinearColor Fill = bUltFull ? A(Gold, Pulse) : A(Cyan, 0.9f);
-			Pane.Bar(C.X - UR - 10.0f * S - BarW, C.Y - BarH * 0.5f, BarW, BarH, UltFrac, Fill, GlassDeep, 0.8f * S, 1.0f, 0.0f, 0.0f, 0.3f, 3);
-			Pane.Bar(C.X + UR + 10.0f * S, C.Y - BarH * 0.5f, BarW, BarH, UltFrac, Fill, GlassDeep, 0.8f * S, 1.0f, 0.0f, 0.0f, 0.3f, 1);
+			// (full, the bars burn: the gold's light round them)
+			const float Burn = bUltFull ? 0.6f * Pulse : 0.36f;
+			const FLinearColor Trough = A(Mix(Line, GlassDeep, 0.86f), 0.92f);
+			Pane.Bar(C.X - UR - 10.0f * S - BarW, C.Y - BarH * 0.5f, BarW, BarH, UltFrac, Fill, Trough, 1.0f * S, 1.0f, 0.0f, 0.0f, 0.3f, 3, Burn, -5.0f * S);
+			Pane.Bar(C.X + UR + 10.0f * S, C.Y - BarH * 0.5f, BarW, BarH, UltFrac, Fill, Trough, 1.0f * S, 1.0f, 0.0f, 0.0f, 0.3f, 1, Burn, 5.0f * S);
 			{
-				FGlassStyle St;
+				FGlassStyle St = Deep(Gold, bReady ? 0.5f * Pulse : 0.0f);
 				St.FillA = bReady ? A(Gold, 0.5f * Pulse) : A(Mix(Gold, Glass, 0.5f), 0.9f);
 				St.FillB = bReady ? A(Gold, 0.22f) : A(GlassDeep, 0.95f);
 				St.Edge = bReady ? A(Gold, Pulse) : A(Line, 0.75f);
 				St.EdgeT = 1.6f * S;
-				St.Glow = Gold;
 				St.GlowA = bReady ? 0.6f * Pulse : 0.0f;
 				St.GlowW = 12.0f * S;
-				St.ShadowOff = 4.0f * S;
-				St.ShadowBlur = 6.0f * S;
+				St.InnerLine = 0.0f;
+				St.Scan = 0.0f;
+				St.Tube = 0.0f;
+				St.ShadowOff = 5.0f * S;
+				St.ShadowBlur = 8.0f * S;
 				Pane.Diamond(C, UR, UR, St, bReady ? 1.0f : FMath::Clamp(UltFrac, 0.0f, 1.0f), 2);
 			}
 			SlotGlyph(P, ESOAbilitySlot::Ultimate, C, 8.5f * S, bReady ? A(FLinearColor::White, Pulse) : A(Dim, 0.55f), 1.6f * S);
@@ -1654,13 +1744,16 @@ void ASOHUD::DrawWeapon(const FLayout& L)
 		const float Alpha = bActive ? 1.0f : 0.55f;
 		const FLinearColor Col = Copy ? RarityColour(Copy->Rarity) : A(Dim, 0.5f);
 		{
-			FGlassStyle St;
+			FGlassStyle St = Deep(Cyan, bActive ? 0.26f : 0.0f);
 			St.Alpha = Alpha;
 			St.Edge = bActive ? A(Cyan, 0.95f) : A(Line, 0.45f);
 			St.EdgeT = bActive ? 1.3f * S : 1.0f * S;
-			St.Glow = Cyan;
-			St.GlowA = bActive ? 0.3f : 0.0f;
+			St.GlowA = bActive ? 0.32f : 0.0f;
 			St.GlowW = 10.0f * S;
+			St.HaloW = 8.0f;
+			St.Bevel = 2.2f;
+			St.InnerLine = 0.0f;
+			St.Scan = 0.0f;
 			St.ShadowOff = 4.0f * S;
 			St.ShadowBlur = 6.0f * S;
 			Pane.Plate(Card.X, Card.Y, Card.W, Card.H, 5.0f * S, St);
@@ -1682,14 +1775,18 @@ void ASOHUD::DrawWeapon(const FLayout& L)
 		}
 	}
 
-	// the panel, the rarity's light inside its rim
+	// the panel: the rarity's light inside its rim and round it, a second frame of brackets a step in front of it
 	{
-		FGlassStyle St;
-		St.Glow = HeldCol;
-		St.GlowA = 0.14f;
+		FGlassStyle St = Deep(HeldCol, 0.2f);
+		St.GlowA = 0.16f;
 		St.GlowW = 32.0f * S;
+		St.EdgeT = 1.2f * S;
+		St.ShadowOff = 7.0f * S;
+		St.ShadowBlur = 11.0f * S;
+		St.ShadowA = 0.45f;
 		Pane.Plate(Panel.X, Panel.Y, Panel.W, Panel.H, 9.0f * S, St);
 	}
+	Brackets(P, Panel.X, Panel.Y, Panel.W, Panel.H, 11.0f * S, 5.0f * S, A(Line, 1.5f), 1.2f * S);
 	P.Segment(FVector2D(X + W - 70.0f * S, Y), FVector2D(X + W, Y), A(HeldCol, 0.9f), 1.5f * S);
 	// the regions
 	FRegion Body = Panel.Inset(12.0f * S, 8.0f * S);
@@ -1700,6 +1797,21 @@ void ASOHUD::DrawWeapon(const FLayout& L)
 	FRegion Count = Body;
 	const bool bHeat = Weapon->HasHeat();
 	const FRegion HeatRow = bHeat ? Count.CutBottom(12.0f * S, 2.0f * S) : FRegion();
+	// the count's room is a WELL sunk into the panel (its rim lit the other way round), the held gun's picture stands
+	// in a pool of its rarity's light
+	{
+		FGlassStyle Well;
+		Well.FillA = FLinearColor(0.003f, 0.005f, 0.009f, 0.50f);
+		Well.FillB = FLinearColor(0.002f, 0.003f, 0.006f, 0.66f);
+		Well.Edge = A(Line, 0.5f);
+		Well.EdgeT = 1.0f * S;
+		Well.Rim = -1.0f;
+		Well.Bevel = 2.4f;
+		Well.Sheen = 0.0f;
+		Well.ShadowA = 0.0f;
+		Pane.Plate4(Count.X - 5.0f * S, Count.Y - 3.0f * S, Count.W + 7.0f * S, Count.H + (bHeat ? 3.0f : 10.0f) * S, 4.0f * S, Well);
+		Pane.Light(Side.Centre() + FVector2D(0.0f, 8.0f * S), 46.0f * S, HeldCol, 0.2f);
+	}
 	// the reload along the panel's foot; the heat in its row
 	if (Weapon->IsReloading())
 	{
@@ -2361,6 +2473,11 @@ void ASOHUD::DrawDamageNumbers(const FLayout& L)
 					Taken.Add(FRegion(B.Min.X, B.Min.Y, B.Max.X - B.Min.X, B.Max.Y - B.Min.Y));
 				}
 			}
+			// (and the rewards' own places, either side of the crosshair under the eye's line, DrawRewards: a kill's
+			// number is laid as the round lands and its xp and credits pop a moment later, on top of it when the body
+			// stood on the crosshair: Meridian's first fight, the layout's audit)
+			Taken.Add(FRegion(L.CX + 58.0f * S, L.H * 0.5f - 38.0f * S, 210.0f * S, 144.0f * S));
+			Taken.Add(FRegion(L.CX - 268.0f * S, L.H * 0.5f - 38.0f * S, 210.0f * S, 144.0f * S));
 			auto Clear = [&](const FRegion& R)
 			{
 				for (const FRegion& O : Taken)
@@ -2869,6 +2986,7 @@ void ASOHUD::DrawOperation(const FLayout& L)
 		const float Alpha = FMath::Clamp(T * 2.0f, 0.0f, 1.0f) * FMath::Clamp((Per - T) * 2.0f, 0.0f, 1.0f);
 		P.FillDown(Rectangle(0.0f, H * 0.70f, W, 112.0f * S), A(Glass, 0.8f * Alpha), A(GlassDeep, 0.8f * Alpha));
 		P.Flush();
+		Reserve(0.0f, H * 0.70f, W, 112.0f * S);
 		Type.Caps(Op->OperationName.ToString(), W * 0.5f, H * 0.70f + 10.0f * S, Type.Small, 1.3f * S, A(Gold, Alpha), 3.0f * S, 0.5f);
 		Wrapped(Op->Briefing[Line0].ToString(), H * 0.70f + 34.0f * S, W * 0.7f, Type.Medium, 1.7f * S, A(Ink, Alpha));
 	}
@@ -2879,6 +2997,7 @@ void ASOHUD::DrawOperation(const FLayout& L)
 		const float Alpha = FMath::Clamp(RadioAge * 2.0f, 0.0f, 1.0f) * FMath::Clamp(RadioTime - RadioAge, 0.0f, 1.0f);
 		const float Y = H * 0.70f;   // (clear of the vitals and the abilities under it)
 		Panel(P, Plate(W * 0.17f, Y - 8.0f * S, W * 0.66f, 96.0f * S, 10.0f * S), 1.0f * S, 0.9f * Alpha);
+		Reserve(W * 0.17f, Y - 8.0f * S, W * 0.66f, 96.0f * S);     // (a loot beam's word lay under the plate's corner)
 		P.Fill(Rectangle(W * 0.17f, Y + 2.0f * S, 2.5f * S, 86.0f * S), A(Gold, 0.9f * Alpha));
 		P.Flush();
 		Type.Caps(Stage->IntelWho.ToString(), W * 0.5f, Y - 2.0f * S, Type.Small, 1.3f * S, A(Gold, Alpha), 2.5f * S, 0.5f);
@@ -2897,6 +3016,7 @@ void ASOHUD::DrawOperation(const FLayout& L)
 			P.Flush();
 			const int32 Metres = FMath::RoundToInt(FVector::Dist(Pawn->GetActorLocation(), Stage->Goal) / 100.0f);
 			Type.DrawCentred(FString::Printf(TEXT("%d m"), Metres), Pt.X, Pt.Y + 14.0f * S, Type.Small, 1.0f * S, Ink);
+			Reserve(Pt.X - 30.0f * S, Pt.Y - 14.0f * S, 60.0f * S, 46.0f * S);   // (a damage number rose through the distance)
 		}
 	}
 
@@ -3310,6 +3430,24 @@ void ASOHUD::DrawHUD()
 	L.Now = GetWorld()->GetTimeSeconds();
 	HudDt = FMath::Clamp(L.Now - LastFrameTime, 0.0f, 0.1f);
 	LastFrameTime = L.Now;
+	{
+		// the HUD's sway: turning right it is left behind to the left, looking up it lags below; eased both ways
+		const APlayerController* PC = GetOwningPlayerController();
+		const FRotator View = PC ? PC->GetControlRotation() : FRotator::ZeroRotator;
+		FVector2D Want = FVector2D::ZeroVector;
+		if (bSwayBegun && HudDt > 1e-4f)
+		{
+			const float YawRate = FRotator::NormalizeAxis(View.Yaw - SwayLastView.Yaw) / HudDt, PitchRate = FRotator::NormalizeAxis(View.Pitch - SwayLastView.Pitch) / HudDt;
+			Want = FVector2D(FMath::Clamp(-YawRate * 0.05f, -10.0f, 10.0f), FMath::Clamp(PitchRate * 0.05f, -7.0f, 7.0f)) * SwayAmount;
+		}
+		SwayLastView = View;
+		bSwayBegun = true;
+		Sway += (Want - Sway) * (1.0f - FMath::Exp(-9.0f * HudDt));
+		if (Sway.SizeSquared() < 0.0004f && Want.IsNearlyZero())
+		{
+			Sway = FVector2D::ZeroVector;                            // (at rest it is exactly at rest: nothing drawn between two pixels)
+		}
+	}
 	RightFlowY = 112.0f * L.S;
 	GlassUsed = 0;
 	ReservedLast = MoveTemp(Reserved);

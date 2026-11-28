@@ -3162,12 +3162,18 @@ def meridian(master):
 
 HUD_GLASS_HLSL = """
 // The HUD's glass (SOHUDPaint.h FGlass): one shape per quad, worked out as a signed distance in PIXELS, so its edge
-// is anti-aliased at any size and resolution, with its shadow, its body lit from above, an inner glow, a line of
-// light along its top and dark along its foot, and its edge. Size = (quad w, quad h, pad, shape); Geo = (corner cut
-// px, edge px, fill 0..1, fill axis: 0 none, 1 across, 2 up, 3 across from the right); FillA / FillB = the body's top / bottom (a bar: the fill
-// / the trough); EdgeCol; Glow = rgb + reach px; Shadow = (offset px, blur px, alpha, glow alpha); Arc = (from deg,
-// to deg, segment px, gap px). Shapes: 0 plate (top-left and bottom-right cut), 1 plate (all four), 2 hexagon point
-// up, 3 hexagon flat top, 4 diamond, 5 ring / arc (thickness = cut), 6 disc, 7 bar.
+// is anti-aliased at any size and resolution. It has DEPTH (the owner, 2026-11-28: "not good enough and too flat"):
+// a shadow under it, a halo of its light round it, a body lit from above with a pane's reflection across it, an inner
+// glow, a bevelled rim that catches the light on the side toward it and is dark on the side away, a hairline a step
+// inside the rim, and its edge. A bar or a ring with a fill is a lit TUBE: the fill brightest along its upper third
+// with a gloss over it, its light spilling onto the trough ahead of its head, the trough sunk.
+// Size = (quad w, quad h, pad, shape); Geo = (corner cut px, edge px, fill 0..1, fill axis: 0 none, 1 across, 2 up,
+// 3 across from the right, 4 round a ring from Arc.x); FillA / FillB = the body's top / bottom (a bar: the fill / the
+// trough); EdgeCol; Glow = rgb + inner reach px; Shadow = (offset px, blur px, alpha, inner glow alpha); Arc = (from
+// deg, to deg, segment px, gap px); Depth = (halo alpha, halo reach px, bevel px, inner hairline alpha); Look =
+// (reflection, rim light, tube, scan lines). Shapes: 0 plate (top-left and bottom-right cut), 1 plate (all four), 2
+// hexagon point up, 3 hexagon flat top, 4 diamond, 5 ring / arc (thickness = cut), 6 disc, 7 bar, 8 slanted bar (a
+// parallelogram leaning right by cut px).
 float2 q = (UV - 0.5) * Size.xy;
 float2 hs = Size.xy * 0.5 - Size.z;
 float shape = Size.w;
@@ -3215,53 +3221,119 @@ for (int pass = 0; pass < 2; ++pass)
     {
         dd = length(p) - hs.x;
     }
-    else
+    else if (shape < 7.5)
     {
         float2 a = abs(p) - hs;
         dd = max(a.x, a.y);
+    }
+    else
+    {
+        // (a parallelogram: the box sheared, its top edge cut px to the right of its foot)
+        float sk = cut / max(2.0 * hs.y, 1.0);
+        float2 ps = float2(p.x + p.y * sk, p.y);
+        float2 a = abs(ps) - float2(hs.x - abs(cut) * 0.5, hs.y);
+        dd = max(a.x / sqrt(1.0 + sk * sk), a.y);
     }
     if (pass == 0) d = dd; else dsh = dd;
 }
 float aa = max(fwidth(d), 0.02) * 0.8;
 float inside = 1.0 - smoothstep(-aa, aa, d);
+// which way the edge faces (screen space), and how much of the light it takes: the light comes from the upper left
+float2 grd = float2(ddx(d), ddy(d));
+float2 nrm = grd / max(length(grd), 1e-4);
+// (Look.y below nothing: lit the other way round, a well sunk into the glass)
+float rimK = abs(Look.y);
+float lit = dot(nrm, float2(-0.5, -0.8660254)) * (Look.y < 0.0 ? -1.0 : 1.0);
 float fillMask = 1.0;
 float f = 0.0, px = 1.0;
 if (fillAxis > 0.5)
 {
-    f = fillAxis < 1.5 ? (q.x + hs.x) / max(2.0 * hs.x, 0.001) : (fillAxis < 2.5 ? 1.0 - (q.y + hs.y) / max(2.0 * hs.y, 0.001) : 1.0 - (q.x + hs.x) / max(2.0 * hs.x, 0.001));
-    px = fillAxis > 1.5 && fillAxis < 2.5 ? 2.0 * hs.y : 2.0 * hs.x;
+    if (fillAxis > 3.5)
+    {
+        // (round a ring, clockwise from Arc.x)
+        float r = hs.x - cut * 0.5;
+        float span = max(Arc.y - Arc.x, 0.01);
+        float rel = degrees(atan2(q.y, q.x)) - Arc.x;
+        rel = rel - 360.0 * floor(rel / 360.0);
+        f = rel / span;
+        px = span * r * 0.01745329;
+    }
+    else
+    {
+        float sk = shape > 7.5 ? cut / max(2.0 * hs.y, 1.0) : 0.0;
+        float qx = q.x + q.y * sk;
+        float wx = shape > 7.5 ? hs.x - abs(cut) * 0.5 : hs.x;
+        f = fillAxis < 1.5 ? (qx + wx) / max(2.0 * wx, 0.001) : (fillAxis < 2.5 ? 1.0 - (q.y + hs.y) / max(2.0 * hs.y, 0.001) : 1.0 - (qx + wx) / max(2.0 * wx, 0.001));
+        px = fillAxis > 1.5 && fillAxis < 2.5 ? 2.0 * hs.y : 2.0 * wx;
+    }
     float w = 0.6 / max(px, 1.0);
     fillMask = 1.0 - smoothstep(frac - w, frac + w, f);
 }
 float segM = 1.0;
 if (shape > 6.5 && Arc.z > 0.5)
 {
-    float seg = fmod(q.x + hs.x + 1e4 * Arc.z, Arc.z);
+    float sk = shape > 7.5 ? cut / max(2.0 * hs.y, 1.0) : 0.0;
+    float seg = fmod(q.x + q.y * sk + hs.x + 1e4 * Arc.z, Arc.z);
     segM = 1.0 - smoothstep(Arc.z - Arc.w - 0.7, Arc.z - Arc.w + 0.7, seg);
 }
 inside *= segM;
+bool tube = shape > 6.5 || (shape > 4.5 && shape < 5.5);
+// across a tube: 0 its lit side (a bar's top, a ring's outer edge), 1 the other
+float across = shape > 6.5 ? saturate((q.y + hs.y) / max(2.0 * hs.y, 1.0)) : saturate((hs.x - length(q)) / max(cut, 1.0));
 float3 col = float3(0, 0, 0);
 float a = 0.0, t = 0.0;
+// the shadow under it
 float sh = (1.0 - smoothstep(-Shadow.y, Shadow.y, dsh)) * Shadow.z * (shape > 6.5 ? segM : 1.0);
 t = saturate(sh); col = lerp(col, float3(0, 0, 0), t); a = a + t * (1.0 - a);
+// the halo of its light round it (a fill's: round the filled part alone, and onto the trough ahead of its head)
+float dh = fillAxis > 0.5 ? max(d, (f - frac) * px) : d;
+float halo = exp(-max(dh, 0.0) / max(Depth.y, 0.5)) * Depth.x * (fillAxis > 0.5 ? step(0.002, frac) : 1.0);
+float3 haloCol = fillAxis > 0.5 ? FillA.rgb : Glow.rgb;
+t = saturate(halo * (1.0 - inside * (fillAxis > 0.5 ? fillMask : 1.0))); col = lerp(col, haloCol, t); a = a + t * (1.0 - a);
+// the body
 float grad = saturate((q.y + hs.y) / max(2.0 * hs.y, 1.0));
 float4 body = lerp(FillA, FillB, grad);
 if (fillAxis > 0.5)
 {
-    float4 fillC = float4(lerp(FillA.rgb * 1.35, FillA.rgb * 0.72, grad), FillA.a);
-    body = lerp(FillB, fillC, fillMask);
+    float ta = (across - 0.34) / 0.27;
+    float tb = lerp(lerp(1.35, 0.72, grad), 0.70 + 0.62 * exp(-ta * ta), tube ? saturate(Look.z) : 0.0);
+    float4 fillC = float4(FillA.rgb * tb, FillA.a);
+    // (the gloss over a tube's upper third)
+    fillC.rgb = lerp(fillC.rgb, float3(1, 1, 1), tube ? Look.z * 0.30 * smoothstep(0.46, 0.08, across) : 0.0);
+    // (the trough: sunk, dark under its upper lip)
+    float4 trough = float4(FillB.rgb * (tube ? lerp(1.0, 0.45 + 0.75 * across, saturate(Look.z)) : 1.0), FillB.a);
+    body = lerp(trough, fillC, fillMask);
     float head = (1.0 - smoothstep(0.0, 1.8, abs(f - frac) * px)) * step(0.002, frac) * step(frac, 0.998);
     body.rgb = lerp(body.rgb, saturate(FillA.rgb * 0.5 + 0.55), head * 0.9);
 }
+else
+{
+    // a pane's reflection: the upper left of the body a shade lighter, cut on a slant
+    float refl = 1.0 - smoothstep(-0.04, 0.04, (q.x * 0.36 + q.y) / max(hs.y, 1.0) + 0.22);
+    body.rgb = lerp(body.rgb, float3(0.80, 0.90, 1.0), refl * Look.x * 0.055);
+    // faint scan lines down it
+    body.rgb *= 1.0 - Look.w * 0.10 * step(1.0, fmod(q.y + 4096.0, 2.0));
+}
 t = saturate(body.a * inside); col = lerp(col, body.rgb, t); a = a + t * (1.0 - a);
+// the inner glow
 float ig = d < 0.0 ? exp(d / max(Glow.w, 0.5)) : 0.0;
 t = saturate(ig * Shadow.w * inside); col = lerp(col, Glow.rgb, t); a = a + t * (1.0 - a);
+// the light along its top, the dark along its foot
 float top = saturate(1.0 - (q.y + hs.y) / (edge * 2.2)) * inside;
 t = saturate(top * 0.22); col = lerp(col, float3(0.85, 0.94, 1.0), t); a = a + t * (1.0 - a);
 float foot = saturate(1.0 - (hs.y - q.y) / (edge * 2.2)) * inside;
 t = saturate(foot * 0.22); col = lerp(col, float3(0, 0, 0), t); a = a + t * (1.0 - a);
+// the bevel: a band inside the rim, lit toward the light and dark away from it
+float bev = Depth.z > 0.01 ? saturate(1.0 + d / Depth.z) * inside : 0.0;
+t = saturate(bev * max(lit, 0.0) * 0.42 * rimK); col = lerp(col, float3(0.86, 0.95, 1.0), t); a = a + t * (1.0 - a);
+t = saturate(bev * max(-lit, 0.0) * 0.50 * rimK); col = lerp(col, float3(0, 0, 0), t); a = a + t * (1.0 - a);
+// a hairline a step inside the rim
+float il = (1.0 - smoothstep(0.5 - aa, 0.5 + aa, abs(d + Depth.z + 2.0))) * Depth.w * step(0.01, Depth.z);
+t = saturate(il); col = lerp(col, EdgeCol.rgb, t); a = a + t * (1.0 - a);
+// the edge: brighter where it faces the light
 float e = 1.0 - smoothstep(edge * 0.5 - aa, edge * 0.5 + aa, abs(d));
-t = saturate(e * EdgeCol.a * (shape > 6.5 ? segM : 1.0)); col = lerp(col, EdgeCol.rgb, t); a = a + t * (1.0 - a);
+float rim = saturate(1.0 + 0.45 * lit * rimK);
+t = saturate(e * EdgeCol.a * (0.70 + 0.30 * rim) * (shape > 6.5 ? segM : 1.0)); col = lerp(col, saturate(EdgeCol.rgb * (0.80 + 0.45 * rim)), t); a = a + t * (1.0 - a);
 return float4(col, a);
 """
 
@@ -3287,7 +3359,8 @@ def hud_glass():
     shape.set_editor_property("code", HUD_GLASS_HLSL)
     shape.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     vectors = dict(Size=(100, 40, 8, 0), Geo=(8, 1, 1, 0), FillA=(.022, .036, .066, .86), FillB=(.005, .009, .019, .93),
-                   EdgeCol=(.3, .8, 1, .55), Glow=(.3, .85, 1, 16), Shadow=(5, 7, .38, 0), Arc=(0, 360, 0, 0))
+                   EdgeCol=(.3, .8, 1, .55), Glow=(.3, .85, 1, 16), Shadow=(5, 7, .38, 0), Arc=(0, 360, 0, 0),
+                   Depth=(0, 12, 0, 0), Look=(0, 0, 0, 0))
     inputs = []
     for n in ["UV"] + list(vectors):
         ci = unreal.CustomInput()

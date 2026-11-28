@@ -50,6 +50,37 @@ existing classes, never second systems.
   making, not a human rifle in alien colours. Budget: up to 200,000 triangles a gun (the owner raised it from 60k on
   2026-11-15: "the weapons are ... the center focus of the player so the must look amazing"); guns others hold will
   need lighter LOD copies.
+- **Every effect follows `docs/art/VFX_RULES.md`** (the owner, 2026-11-28, word for word there; the first of three
+  rules: "commit them to memory and start working on them"): explosions in STAGES (flash, fireball, pressure wave,
+  debris, secondary detonations, lingering smoke; heat distortion at the centre; a shock that moves what is round it;
+  burning fragments on real trajectories; scorch and decals; their own light; their size by damage and yield),
+  particles three times as dense and LAYERED (no effect is one emitter or one sprite: sizes, speeds, lifetimes,
+  colour, rotation and scale varied; micro particles, dust, sparks, embers, wisps, fragments), weapon effects (bigger
+  flashes in layers, heat haze on automatics, casings, tracers for high calibres, impacts by surface, smoke that
+  lingers after sustained fire), energy weapons (trails, arcs, distortion, discharge, animated emissives, secondary
+  events at the impact), the environment (wind on smoke, dust and debris; debris that stays active; sand, leaves and
+  plants that react to impacts; weather lit by the world), abilities in PHASES (charging, impact, aftermath, the
+  world answering), every major effect its own light in its source's colour with a proper fade, impressive from first
+  person, third person and far off, readable before spectacular. The games it names are a quality target only. What
+  exists and what does not: `docs/orion/reports/EFFECTS.md`.
+- **Weapon surfaces follow `docs/art/WEAPON_MATERIAL_RULES.md`** (the owner, 2026-11-28, word for word there): every
+  surface purpose-built and mechanically believable. NEVER marble, stone, ceramic tile patterns, decorative floor
+  patterns, large random paneling, flat featureless surfaces, or a material that has nothing to do with making a
+  weapon. Each part's surface says what it is for: grips rubberised with a micro pattern, hand wear and a little oil;
+  receivers machined, with precision seams, access panels, fasteners, manufacturing marks, hatches; barrels with heat
+  colour, vent slots, fins, carbon at the muzzle; handguards with attachment points, vent holes, heat shields, rails;
+  stocks composite with ribs and adjusters; sci-fi parts as energy vents, power conduits, cooling channels, coils,
+  exhaust ports. Materials: brushed titanium, gunmetal steel, anodized aluminium, carbon fibre, reinforced polymer,
+  military composites, heat-resistant alloys. Detail in order: large shapes, functional panel breaks, mechanical
+  details, fine texture LAST. Every detail answers "What mechanical purpose does this serve?" or is removed:
+  engineered, not decorated; assembled from real components, never covered in a pattern.
+- **Every gun, current and future, has the twelve of `docs/art/GUN_PARTS_RULES.md`** (the owner, 2026-11-28, word for
+  word there): a primary body (receiver / frame); a grip shaped for a hand (finger grooves or texture); a trigger
+  guard; a magazine, power cell or energy cartridge (something that powers it); a barrel assembly (recessed muzzle,
+  vents, cooling shroud); sights or a targeting system; panels and seams (pieces bolted together, never one solid
+  block); fasteners (screws, bolts, maintenance hatches); material variation (metal, polymer, rubber, glass, carbon
+  fibre); wear and usage (scratches, dirt, heat colour); mechanical depth (overlapping parts, not one silhouette);
+  greebles with a job (vents, ports, sensors, cables). An alien gun meets each in its species' own way.
 - **The game is FIRST PERSON, completely and always** (the owner, 2026-11-23, word for word: "the game will be in first
   person remember this and save this rule, we only use third person now to test on how others will see our player and how
   we see others but the game will be in first person completely always"). Third person is a test view only (T): how the
@@ -1222,7 +1253,48 @@ are logged as `HUDOVERLAP` (text on text, text or a picture on a picture, a word
 panel's or a cell's edge; what a container holds whole is by design); a loot beam's word is not drawn where it would
 lie on reserved screen or in the crosshair's band. Set 38 has `hud_24_long_name` (`ASOHUD::SetDebugWeapon`),
 `hud_25_big_count`, `hud_26_many_numbers` (eight kinds at once with the rewards), `hud_27/28_slot_2/3`; it is run at
-1920x1080, 2560x1440 and 3440x1440 (`Saved/Screenshots/hud1080|hud1440|hudwide`) to zero overlaps. **Round 5** (the owner's queued HUD ideas, 2026-11-22): the elements COME IN (`ASOHUD::ArriveAll`: from beyond their own edges a moment apart, an ease out with a small overshoot, as a new body is taken and as the armoury or the map closes; `Arrive`: a short way again when what one shows changes, the held gun's uid, the stage; an element whose turn has not come is not drawn, and one on its way is muted in the audit, `FHudAudit::bSuppress`); a RING round the crosshair points where a blow came from (`ASOCombatCharacter::OnDamagedFrom` on the player's own machine, `ClientDamagedFrom` to a joined one: back along the round's or the blow's own path where the hit scope knows it, else the one behind it; its own blast tells it nothing; shield blue or the body's red, wider the harder, fading in 1.6 s; `ASOHUD::HitRingAngle`); every FAMILY of the plain sets has its own reticle (`DrawCrosshair`'s default: a rifle's four ticks, a marksman's three and a point, a sniper's or a charge gun's point in a fine ring, an SMG's crossed ticks, a handgun's chevron, a shotgun's ring on its cone, a machine gun's brackets, a launcher's ring with its drop; the sets' own glass keeps theirs); the QUICK-USE key (`IA_QuickUse`: H, the pad's d-pad down, the map moved to the pad's Menu button; `ASOCharacter::QuickUse / NextQuickUse / GetQuickUse`: tapped, the chosen consumable is used if it would do something, held 0.35 s the next one held is chosen) with its slot under the weapon panel (the item's picture, how many, its key; cyan as it is used, red refused); RELOAD under the crosshair is drawn there, not in the weapon panel (`DrawEmptyWord`: it slid with the panel). Pictures `hud_29_hit_ring`, `hud_30/31_quick_use(_refused)`, `hud_32_arriving`, `hud_33_reticle_<gun>` in set 38; tests `ShatteredOrbit.Hud.*`. Layout: `FLayout` (scale = height / 1080; wider than 2200 units the corners keep to a 2200 frame
+1920x1080, 2560x1440 and 3440x1440 (`Saved/Screenshots/hud1080|hud1440|hudwide`) to zero overlaps. **Round 5** (the
+owner's queued HUD ideas, 2026-11-22): the elements COME IN (`ASOHUD::ArriveAll`: from beyond their own edges a moment
+apart, an ease out with a small overshoot, as a new body is taken and as the armoury or the map closes; `Arrive`: a
+short way again when what one shows changes, the held gun's uid, the stage; an element whose turn has not come is not
+drawn, and one on its way is muted in the audit, `FHudAudit::bSuppress`); a RING round the crosshair points where a
+blow came from (`ASOCombatCharacter::OnDamagedFrom` on the player's own machine, `ClientDamagedFrom` to a joined one:
+back along the round's or the blow's own path where the hit scope knows it, else the one behind it; its own blast tells
+it nothing; shield blue or the body's red, wider the harder, fading in 1.6 s; `ASOHUD::HitRingAngle`); every FAMILY of
+the plain sets has its own reticle (`DrawCrosshair`'s default: a rifle's four ticks, a marksman's three and a point, a
+sniper's or a charge gun's point in a fine ring, an SMG's crossed ticks, a handgun's chevron, a shotgun's ring on its
+cone, a machine gun's brackets, a launcher's ring with its drop; the sets' own glass keeps theirs); the QUICK-USE key
+(`IA_QuickUse`: H, the pad's d-pad down, the map moved to the pad's Menu button; `ASOCharacter::QuickUse / NextQuickUse
+/ GetQuickUse`: tapped, the chosen consumable is used if it would do something, held 0.35 s the next one held is
+chosen) with its slot under the weapon panel (the item's picture, how many, its key; cyan as it is used, red refused);
+RELOAD under the crosshair is drawn there, not in the weapon panel (`DrawEmptyWord`: it slid with the panel). Pictures
+`hud_29_hit_ring`, `hud_30/31_quick_use(_refused)`, `hud_32_arriving`, `hud_33_reticle_<gun>` in set 38; tests
+`ShatteredOrbit.Hud.*`. **Round 6: DEPTH** (the owner, 2026-11-28: "do a major update to hud as it is not good enough
+and too flat"): the glass is a second version (`HUD_GLASS_HLSL`, `SO_IMPORT_ONLY=ui`): every shape has a HALO of its
+light round it (`FGlassStyle::HaloA / HaloW`), a BEVELLED rim that catches the light on the side toward it (the upper
+left) and is dark on the side away (`Bevel`: the edge's normal from the distance's own derivatives; `Rim` -1 lights it
+the other way round, a WELL sunk into a panel), a hairline a step inside the rim (`InnerLine`), a pane's reflection
+across its body (`Sheen`), faint scan lines (`Scan`); a bar or an arc with a fill is a lit TUBE (`Tube`: brightest
+along its upper third, glossed, the trough sunk, the fill's light spilling round it and onto the trough ahead of its
+head); new shapes: a leaning bar (`ShapeSlant`, `FGlass::Bar(..., Lean)`), an arc that fills round a ring
+(`FGlass::Arc`, fill axis 4), a pool of light with no body behind a number or a mark (`FGlass::Light`). The style's
+defaults give every shape the bevel, the rim's light and the reflection; `Deep(Light, Halo)` in SOHUD.cpp is a panel
+with all of it, `Brackets` a second frame of corner strokes a step in front of one. The VITALS are a round GAUGE (the
+owner's second screen): the shield an arc round it and the health an arc inside that, both filling clockwise from the
+lower left, a mark for every tenth, the kit's emblem in a lit well, the level a gold badge in the gauge's open foot;
+beside it each number big with its word after it and a leaning tube under it (low, the whole gauge takes the red and
+pulses). The ability cells are LIT when ready (their light inside and round them, their mark over its own glow), a
+cooldown is an arc; the ultimate's bars lean away from its diamond and burn gold when full; the weapon panel has its
+rarity's light round it, brackets, the count in a well sunk into it and the gun's picture in a pool of its rarity's
+light; the mini-map is bigger (82 px) with a lit, bevelled rim, a second ring broken at the four points and a tick
+every fifteen degrees. And the HUD HANGS in front of the eyes: it is left a few pixels behind the view's turn and
+settles (`ASOHUD::Sway`, `SwayAmount`: the corners' elements whole, the middle's a little over half; at rest exactly at
+rest). A part of something made of several shapes (a gauge's arcs, the badge on its rim) is `bQuiet`: the layout's
+audit notes what holds the whole. A number's box is taller than its figures (42 px at a face of 30): a bar under one
+starts under the box. The audit run on L_Meridian found three old crossings, put right: a kill's number is never laid
+in the rewards' own places either side of the crosshair (its xp and credits popped on top of it a moment later), the
+radio's plate and the briefing's strip hold their screen (a loot beam's word lay under the plate's corner), and so does
+the goal's distance. Layout: `FLayout` (scale = height / 1080; wider than 2200 units the corners keep to a 2200 frame
 in the middle, the armoury's rule; checked at 2560 x 1080). Top left the round mini-map (`ASOMapInfo`'s picture cut to a
 disc, north up, the look cone, map points, the operation's goal held at the rim, creatures this side knows of in red,
 the area's name and the nearest map point or the stage under it); top centre the compass strip (N / E / S / W, the

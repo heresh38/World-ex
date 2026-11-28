@@ -293,6 +293,15 @@ private:
 	float XpShown = -1.0f;   // the level bar's shown fill, eased toward the real one: a kill is SEEN to fill it
 	float HudDt = 0.0f;
 	float LastFrameTime = 0.0f;
+	/** The HUD hangs in FRONT of the eyes (depth in motion; the owner, 2026-11-28: "too flat"): it is left a few pixels
+	 *  behind the view's turn and settles, the corners' elements a little more than the middle's. Px at 1080 lines. */
+	FVector2D Sway = FVector2D::ZeroVector;
+	FRotator SwayLastView = FRotator::ZeroRotator;
+	bool bSwayBegun = false;
+public:
+	/** 0 holds the HUD still. */
+	float SwayAmount = 1.0f;
+private:
 	/** A kill confirmed: the marker bursts; kills within a few seconds of each other count up beside it. */
 	float KillAt = -100.0f;
 	int32 KillStreak = 0;

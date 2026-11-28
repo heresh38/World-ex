@@ -509,6 +509,27 @@ namespace SOHudPaint
 		float ShadowBlur = 7.0f;
 		float ShadowA = 0.38f;
 		float Alpha = 1.0f;
+		// DEPTH (the owner, 2026-11-28: "not good enough and too flat"). Sizes are px at 1080 lines (FGlass scales them).
+		/** A halo of the glow's colour round the shape: how strong, how far it reaches. A fill's (a bar, an arc): of the
+		 *  fill's own colour, round the filled part and onto the trough ahead of its head. */
+		float HaloA = 0.0f;
+		float HaloW = 12.0f;
+		/** The rim's bevel: a band inside the edge, lit on the side toward the light (the upper left) and dark on the
+		 *  side away from it; 0 none. A bar or a ring is shaded as a tube instead. */
+		float Bevel = 2.2f;
+		/** A hairline a step inside the bevel (a second frame), its alpha. */
+		float InnerLine = 0.0f;
+		/** A pane's reflection across the body (its upper left a shade lighter, cut on a slant). */
+		float Sheen = 1.0f;
+		/** The rim's own light: the edge brighter where it faces the light. */
+		float Rim = 1.0f;
+		/** A fill's tube: brightest along its upper third, glossed, the trough sunk. */
+		float Tube = 1.0f;
+		/** Faint scan lines down the body. */
+		float Scan = 0.0f;
+		/** A part of something made of several shapes (a gauge's arcs, a badge on its rim): not laid out on its own,
+		 *  so the layout's audit does not note it; what contains the whole is noted. */
+		bool bQuiet = false;
 	};
 
 	/** The HUD's glass (the owner, 2026-11-21: "a triple a hud ... everything must be very crisp like 4k"): every shape
@@ -527,7 +548,7 @@ namespace SOHudPaint
 		float S = 1.0f;
 		FHudAudit* Audit = nullptr;
 
-		enum EShape : int32 { ShapePlate = 0, ShapePlate4 = 1, ShapeHexUp = 2, ShapeHexFlat = 3, ShapeDiamond = 4, ShapeRing = 5, ShapeDisc = 6, ShapeBar = 7 };
+		enum EShape : int32 { ShapePlate = 0, ShapePlate4 = 1, ShapeHexUp = 2, ShapeHexFlat = 3, ShapeDiamond = 4, ShapeRing = 5, ShapeDisc = 6, ShapeBar = 7, ShapeSlant = 8 };
 
 		UMaterialInstanceDynamic* Next() const
 		{
@@ -556,11 +577,11 @@ namespace SOHudPaint
 			{
 				return;
 			}
-			if (Audit)
+			if (Audit && !St.bQuiet)
 			{
-				const FHudAudit::EKind K = Kind == ShapeBar ? FHudAudit::Bar : ((Kind == ShapePlate || Kind == ShapePlate4 || Kind == ShapeDisc) ? FHudAudit::Panel : FHudAudit::Cell);
-				static const TCHAR* Names[] = { TEXT("plate"), TEXT("plate4"), TEXT("hex"), TEXT("hex"), TEXT("diamond"), TEXT("ring"), TEXT("disc"), TEXT("bar") };
-				Audit->Note(K, FRegion(X, Y, W, H), Names[FMath::Clamp(Kind, 0, 7)]);
+				const FHudAudit::EKind K = Kind == ShapeBar || Kind == ShapeSlant ? FHudAudit::Bar : ((Kind == ShapePlate || Kind == ShapePlate4 || Kind == ShapeDisc) ? FHudAudit::Panel : FHudAudit::Cell);
+				static const TCHAR* Names[] = { TEXT("plate"), TEXT("plate4"), TEXT("hex"), TEXT("hex"), TEXT("diamond"), TEXT("ring"), TEXT("disc"), TEXT("bar"), TEXT("bar") };
+				Audit->Note(K, FRegion(X, Y, W, H), Names[FMath::Clamp(Kind, 0, 8)]);
 			}
 			UMaterialInstanceDynamic* M = Next();
 			if (!M)
@@ -575,7 +596,8 @@ namespace SOHudPaint
 				{
 				case ShapePlate: Panel(*Painter, SOHudPaint::Plate(X, Y, W, H, Cut), St.EdgeT, St.Alpha, St.Edge); break;
 				case ShapePlate4: Panel(*Painter, SOHudPaint::Plate4(X, Y, W, H, Cut), St.EdgeT, St.Alpha, St.Edge); break;
-				case ShapeBar: SOHudPaint::Bar(*Painter, X, Y, W, H, Frac, St.FillA, St.Alpha, St.EdgeT); break;
+				case ShapeBar:
+				case ShapeSlant: SOHudPaint::Bar(*Painter, X, Y, W, H, Frac, St.FillA, St.Alpha, St.EdgeT); break;
 				case ShapeHexUp: Painter->Fill(Hex(C, W * 0.5f), A(St.FillA, St.Alpha)); Painter->Stroke(Hex(C, W * 0.5f), A(St.Edge, St.Alpha), St.EdgeT); break;
 				case ShapeHexFlat: Painter->Fill(Hex(C, W * 0.5f, UE_PI / 6.0f), A(St.FillA, St.Alpha)); Painter->Stroke(Hex(C, W * 0.5f, UE_PI / 6.0f), A(St.Edge, St.Alpha), St.EdgeT); break;
 				case ShapeDiamond: Painter->Fill(SOHudPaint::Diamond(C, W * 0.5f, H * 0.5f), A(St.FillA, St.Alpha)); Painter->Stroke(SOHudPaint::Diamond(C, W * 0.5f, H * 0.5f), A(St.Edge, St.Alpha), St.EdgeT); break;
@@ -584,7 +606,10 @@ namespace SOHudPaint
 				}
 				return;
 			}
-			const float Pad = FMath::CeilToFloat(St.ShadowOff + St.ShadowBlur + 2.0f);
+			// (the quad reaches as far as the shadow and the halo do: a halo is a twentieth of itself three reaches out)
+			const bool bTube = Kind == ShapeBar || Kind == ShapeSlant || Kind == ShapeRing;
+			const float HaloReach = St.HaloA > 0.0f ? St.HaloW * S * 3.0f : 0.0f;
+			const float Pad = FMath::CeilToFloat(FMath::Max(St.ShadowOff + St.ShadowBlur, HaloReach) + 2.0f);
 			const float QW = W + 2.0f * Pad, QH = H + 2.0f * Pad;
 			M->SetVectorParameterValue(TEXT("Size"), FLinearColor(QW, QH, Pad, static_cast<float>(Kind)));
 			M->SetVectorParameterValue(TEXT("Geo"), FLinearColor(Cut, St.EdgeT, Frac, static_cast<float>(FillAxis)));
@@ -594,6 +619,8 @@ namespace SOHudPaint
 			M->SetVectorParameterValue(TEXT("Glow"), FLinearColor(St.Glow.R, St.Glow.G, St.Glow.B, St.GlowW));
 			M->SetVectorParameterValue(TEXT("Shadow"), FLinearColor(St.ShadowOff, St.ShadowBlur, St.ShadowA * St.Alpha, St.GlowA * St.Alpha));
 			M->SetVectorParameterValue(TEXT("Arc"), FLinearColor(Arc.X, Arc.Y, Arc.Z, Arc.W));
+			M->SetVectorParameterValue(TEXT("Depth"), FLinearColor(St.HaloA * St.Alpha, FMath::Max(St.HaloW * S, 0.5f), bTube ? 0.0f : St.Bevel * S, St.InnerLine * St.Alpha));
+			M->SetVectorParameterValue(TEXT("Look"), FLinearColor(St.Sheen, St.Rim, St.Tube, St.Scan));
 			Canvas->K2_DrawMaterial(M, FVector2D(X - Pad, Y - Pad), FVector2D(QW, QH), FVector2D(0.0f, 0.0f), FVector2D(1.0f, 1.0f));
 		}
 		void Plate(float X, float Y, float W, float H, float Cut, const FGlassStyle& St) const { Shape(ShapePlate, X, Y, W, H, Cut, St); }
@@ -607,7 +634,7 @@ namespace SOHudPaint
 		/** A bar filled Frac of the way from the left, Fill over Trough; Segments > 0: cut into pieces that long (px)
 		 *  with Gap px between them. */
 		void Bar(float X, float Y, float W, float H, float Frac, const FLinearColor& Fill, const FLinearColor& Trough, float EdgeT, float Alpha = 1.0f,
-			float Segment = 0.0f, float Gap = 0.0f, float ShadowA = 0.3f, int32 FillAxis = 1) const
+			float Segment = 0.0f, float Gap = 0.0f, float ShadowA = 0.3f, int32 FillAxis = 1, float Halo = 0.32f, float Lean = 0.0f) const
 		{
 			FGlassStyle St;
 			St.FillA = Fill;
@@ -618,7 +645,43 @@ namespace SOHudPaint
 			St.ShadowBlur = H * 0.5f + 1.0f;
 			St.ShadowA = ShadowA;
 			St.Alpha = Alpha;
-			Shape(ShapeBar, X, Y, W, H, 0.0f, St, Frac, FillAxis, FVector4(0.0f, 360.0f, Segment, Gap));
+			// (the fill's light round it: as far as the bar is thick)
+			St.HaloA = Halo;
+			St.HaloW = FMath::Max(H * 0.9f, 2.5f) / FMath::Max(S, 0.01f);
+			Shape(Lean != 0.0f ? ShapeSlant : ShapeBar, X, Y, W, H, Lean, St, Frac, FillAxis, FVector4(0.0f, 360.0f, Segment, Gap));
+		}
+		/** An arc filled Frac of the way round from A0 (clockwise, to A1): a gauge. Outer radius R, thickness T. */
+		void Arc(const FVector2D& C, float R, float T, float A0, float A1, float Frac, const FLinearColor& Fill, const FLinearColor& Trough, float Alpha = 1.0f, float Halo = 0.34f) const
+		{
+			FGlassStyle St;
+			St.FillA = Fill;
+			St.FillB = Trough;
+			St.Edge = A(Line, 0.5f);
+			St.EdgeT = FMath::Max(1.0f, 0.9f * S);
+			St.ShadowOff = T * 0.3f;
+			St.ShadowBlur = T * 0.5f + 1.0f;
+			St.ShadowA = 0.3f;
+			St.Alpha = Alpha;
+			St.HaloA = Halo;
+			St.HaloW = FMath::Max(T * 0.9f, 2.5f) / FMath::Max(S, 0.01f);
+			St.bQuiet = true;                                    // (a gauge's arc: what it is drawn on is the element)
+			Shape(ShapeRing, C.X - R, C.Y - R, 2.0f * R, 2.0f * R, T, St, Frac, 4, FVector4(A0, A1, 0.0f, 0.0f));
+		}
+		/** A pool of light with no body: what glows behind a number or a mark. */
+		void Light(const FVector2D& C, float R, const FLinearColor& Col, float Alpha) const
+		{
+			FGlassStyle St;
+			St.FillA = St.FillB = A(Col, 0.0f);
+			St.Edge = A(Col, 0.0f);
+			St.Glow = Col;
+			St.GlowA = 0.0f;
+			St.ShadowA = 0.0f;
+			St.HaloA = Alpha;
+			St.HaloW = R / FMath::Max(S, 0.01f) * 0.34f;
+			St.Bevel = 0.0f;
+			St.Sheen = St.Rim = 0.0f;
+			St.bQuiet = true;                                    // (light is nothing to lay out)
+			Shape(ShapeDisc, C.X - 1.0f, C.Y - 1.0f, 2.0f, 2.0f, 0.0f, St);
 		}
 	};
 
