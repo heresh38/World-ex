@@ -177,6 +177,12 @@ public:
 	const FSOHandGrip& GetLeftGrip() const { return LeftGrip; }
 	/** Off-hand grip for an anchor (fore, mag, spare, magbase, bolt, pouch) against the current part poses. */
 	FSOHandGrip GripForAnchor(FName Anchor) const;
+	/** Where a long gun LIES in the support hand while it is turned over to be looked at (the anchor "cradle": an
+	 *  inspect's second look, the gun rolled onto its left side to show its right): a place on its left flank ahead of
+	 *  the magazine, by the flank's lower edge, found on the gun's own shape the first time it is asked for (rig space).
+	 *  The hand lies ACROSS the gun there: the palm on the flank, the fingers bent round the edge and under the gun, the
+	 *  thumb forward along it. */
+	FVector GetCradle() const;
 	USceneComponent* GetGunSpace() const { return GunSpace; }
 	bool IsBuilt() const { return bBuilt; }
 	/** A handgun (short barrel, held out in both hands). */
@@ -228,6 +234,9 @@ private:
 	TMap<FName, FTransform> Rest;      // relative to the parent part (or the gun)
 	TMap<FName, FTransform> RootRest;  // relative to the gun
 	FVector Foregrip = FVector::ZeroVector;
+	/** The cradle (GetCradle), once found on the gun's shape. */
+	mutable FVector CradlePoint = FVector::ZeroVector;
+	mutable bool bCradleFound = false;
 	FSOHandGrip RightGrip;
 	FSOHandGrip LeftGrip;
 	FSOFingerPose RightFingers;

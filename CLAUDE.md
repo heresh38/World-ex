@@ -379,25 +379,65 @@ existing classes, never second systems.
   its cell, 8 to 40 bolts) vents a little by itself as the trigger is let go (`HeatShots`). Sounds `sfx_synth.py`
   `cell_pop cell_lock light_charge flap_open flap_close light_vent light_vent_small light_intake`. Test
   `ShatteredOrbit.Loot.LightGunsReloadTheirOwnWay`. **The inspect** (the owner, 2026-11-24, a video of first-person guns
-  from another game, its caption "its satisfying animations": a quality target only; IN PROGRESS, saved at the owner's
-  word mid-pass): Y (`IA_Inspect`), or the reload key on a gun with nothing to load (the pad's way to it), brings the gun
-  up and looks it over: `ASOWeapon::StartInspect` plays `SOReload::BuildInspect` on the reload's own player (every
-  machine: the player's own at once, the others through `ServerInspect` / `MulticastInspect`): the gun shown, its manual
-  of arms worked as a shooter checks a gun (`InspectCheck`: a pistol's press check, a rifle's / carbine's chamber check,
-  a pump eased back, a bolt lifted, a revolver's cylinder swung out, spun twice by the thumb and flicked home, a light
-  gun's cell unlocked and turned home as it charges, a flap opened on the light inside, a cover / hatch / lid lifted, a
-  living gun's hatch breathing), turned over, and back into the hands' hold. Nothing loaded or spent; a shot, the sights,
-  a sprint or a reload cut it short (`StopInspect` -> `BuildInspectReturn`, `InspectReturnTime` 0.18 s, then the shot or
-  the reload, `bReloadAfterInspect`). The viewmodel turns the gun by its gun channel WHOLE (a reload's is a third), a
-  handgun about the firing hand, a long gun about its middle between the hands (`InspectK`: from the ready hold, never the
-  relaxed carry); the support-reach rule stays on with the hand where the choreography has it; `ASOWeapon::
-  IsWorkingTheGun` (a reload or an inspect) is what the arm solve reads. Lessons: turned about its bore alone a long gun
-  kept pointing away (the eye saw its back end); swung about the firing hand its fore end left the support arm's reach;
-  a hand moved from a charging handle to a magazine's base bent the support wrist 84 degrees; a hand keyed from `cur` to
-  the same grip flies out and back. Tests `ShatteredOrbit.Weapon.InspectChecksTheGun` and the inspect in
-  `ShatteredOrbit.Hold.AlwaysInHand` / `ShatteredOrbit.Body.HumanRange` (passed before the last change of the long guns'
-  poses, to turn about their middle: not yet run on it; `-SOHandTrace=<state>` HANDTRACE lines). Pictures
-  `SOCaptureSeries 1 52 -SOGuns=<arch>,...` (files `SO_in_<gun>_<first|side>_<n>`). Gun wear: the `_wear` attribute (convex edges) goes into the vertex colour alpha.
+  from another game, its caption "its satisfying animations": a quality target only; REBUILT 2026-11-28 on the owner's
+  word: "the inspect animations need major updates as the player tilts the gun the wrong way and is not seeable to the
+  player, gun should tilt so player sees the gun on the left side of the screen like in reloads", and of the old one
+  "some guns like the ak are very good inspect animation but others are the opposite"): Y (`IA_Inspect`), or the reload
+  key on a gun with nothing to load (the pad's way to it), brings the gun up and looks it over: `ASOWeapon::StartInspect`
+  plays `SOReload::BuildInspect` on the reload's own player (every machine: the player's own at once, the others through
+  `ServerInspect` / `MulticastInspect`). **It is SHOWN as a reload is**: the pose's channel `show` (`FSOReloadPose::bShow /
+  ShowA / ShowB / ShowAlpha`) names LOOKS, shows of `Data/reload_shows.json`'s default style, the same for every gun:
+  `look_left`, then `look_right` (a handgun's `hand_left` / `hand_right`). The FIRST look lays a long gun right across
+  the picture, held out in both hands 46 cm from the camera, its muzzle up and to the left and its left flank square to
+  the eyes, the support hand under it at its magazine: the whole gun is in the picture but the last of its butt. The
+  SECOND stands it up in front of the eyes rolled onto its left side, its right flank to them, the gun laid in the
+  support hand's palm (the rig's anchor `cradle`, `USOGunRigComponent::GetCradle`: a place on the left flank ahead of
+  the magazine by the flank's lower edge, found on the gun's own shape by lines from its left; the hand ACROSS the gun,
+  its fingers under it). A handgun stands its butt in the support hand's palm for both looks (`cup`: the palm under the
+  floor plate, the fingers bent up in front of the grip): wrapped round the firing hand as it shoots, that hand covered
+  the gun's whole left flank. Between the looks its manual of arms is worked as a shooter checks a gun (`InspectCheck`: a
+  pistol's press check, a rifle's / carbine's chamber check, a pump eased back, a bolt lifted, a revolver's cylinder
+  swung out, spun by the thumb and left spinning while the hand goes back under the gun, flicked home; a light gun's
+  cell unlocked and turned home as it charges, a flap opened on the light inside, a cover / hatch / lid lifted, a living
+  gun's hatch breathing), in the look whose side the part is on, the gun only ROLLED for the part as its reload rolls it
+  (`Worked` in `USOViewmodelComponent::UpdateHold`: a reload's own place for a part is nearer and lower, for the work).
+  Nothing loaded or spent; a shot, the sights, a sprint or a reload cut it short (`StopInspect` ->
+  `BuildInspectReturn`, `InspectReturnTime` 0.18 s, then the shot or the reload, `bReloadAfterInspect`). The gun channel
+  carries only the handling's small moves now, whole; the support-reach rule stays on with the hand where the
+  choreography has it; `ASOWeapon::IsWorkingTheGun` (a reload or an inspect) is what the arm solve reads. Measured
+  (`ShatteredOrbit.Weapon.InspectIsSeen`, every archetype from its own eyes, `INSPECTVIEW` lines): 77 to 91 % of every
+  long gun in the picture through its inspect (68 to 75 at the reload's nearer place, the first try of the rebuild),
+  98 to 100 of a handgun, both hands in the picture. Lessons: the old inspect turned the gun whole about its middle from
+  the ready hold, its muzzle swung to the RIGHT: a rifle showed its flank, a gun with a deep stock its butt, the heavy
+  machine gun its back plate, a handgun was held out with the forearm across the picture; a right flank can only be
+  shown with the gun pointing AWAY (laid across the picture pointing left a gun shows its left flank, its top or its
+  underside: its right would need it rolled 110 degrees and more, which no wrist does), so the second look is upright
+  and the butt is under the picture's foot there; with the support hand on the fore end the forearm lay along the gun
+  and hid it; left at the magazine through the second look, the magazine stood out to the right of the rolled gun and
+  the hand with it, an open palm held up beside the gun (the cradle); a gun whose check is on its right spent two
+  thirds of its inspect turned away from the look that shows it whole (its first look is 0.85 s now); a `static` name
+  chosen by a gun's kind is the FIRST gun's for every gun after. **The gun is HOME as the hand lands** (`ShowHome`): in
+  an inspect the show's `fore` IS the hands' own hold, the one the gun came up from and goes back down to, so the
+  show's weight goes out as the show nears it; brought to a show's fore place first and home only after, a long fore
+  end was still out of the support arm's reach as the hand arrived (the arm straight, the palm 4 cm short). The gun
+  comes back down from an inspect at a lowering's pace (`InspectK` out at 3.2 a second: at the pace it comes up, 9, it
+  dropped into its carry in a fifth of a second). **An inspect brings the BODY to the ready too**
+  (`ASOCharacter::Tick`: ready for as long as the gun is looked over, then lowered as after a fight): begun from the
+  relaxed carry, the gun alone came up to the ready hold while the body stood as it carries a gun, not turned to it,
+  its support shoulder back, and the living launcher's fore end was 7 cm past that arm as the hand came back to it
+  (two guesses at this, the slide rule held off after the work and the gun's give limited by the support arm's reach,
+  were built, did not move it and were taken out again: trace the frames, `-SOHandTrace=`, before changing a rule).
+  `ShatteredOrbit.Hold.AlwaysInHand` measures an inspect from its first frame to a little past its last (held
+  for a fixed 3.9 s, the tail was whatever the hold was doing by then: the heavy machine gun half lowered, one run and
+  not the next), then the LOWERING to the relaxed carry every frame of the way (`ASOCharacter::EndCombat`), then an
+  inspect begun from the relaxed carry and the way back into it. Work a look out on paper before trying it:
+  `-SOInspectGeom` prints the gun's box and, every few frames, the gun, the camera and both arms' joints in the camera's
+  frame (`INSPECTBOX` / `INSPECTGEOM`). Tests `ShatteredOrbit.Weapon.InspectChecksTheGun`,
+  `ShatteredOrbit.Weapon.InspectIsSeen` (three quarters of a long gun on average and 68 % at the least, a handgun 90 /
+  85; its left flank to the eyes a fifth of the inspect and more, then its top and right; both hands in the picture;
+  `-SOInspectOnly=<arch>,...`) and the inspect in `ShatteredOrbit.Hold.AlwaysInHand` / `ShatteredOrbit.Body.HumanRange`.
+  Pictures `SOCaptureSeries 1 52 -SOGuns=<arch>,...` (files `SO_in_<gun>_<first|side>_<n>`: eight moments by the
+  inspect's own clock, slowed, `-SOInspectSlow=`; `-SOInspectMoments=<n>` for the moves between two looks). Gun wear: the `_wear` attribute (convex edges) goes into the vertex colour alpha.
 - Material **names are an API** (`gun_body`, `gun_glow`, `orion_*`, `skin__<region>`, `hair*`, `nx_*`, `nc_*`, ...).
 - Weapon / loot numbers: `unreal/ShatteredOrbit/Data/game_data.json` is their source (edit it, re-import).
 - Check models with `tools/blender/preview.py -- out.png model.glb:Action:frame:view ...` (Cycles contact sheet).

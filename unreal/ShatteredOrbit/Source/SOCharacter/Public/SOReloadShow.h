@@ -83,6 +83,9 @@ struct SOCHARACTER_API FSOReloadShowData
 
 	/** The archetype's own, else its style's, else the default. */
 	const FSOReloadStyleShow& For(FName Archetype, FName Style) const;
+	/** One of an inspect's LOOKS for a gun ("look_left", "look_right"; a handgun's "hand_left", "hand_right"): its own or
+	 *  its style's where it has one, else the default's. */
+	const FSOReloadShow& Look(FName Archetype, FName Style, FName Name) const;
 	const FSOHandlingBeat* Beat(FName Event) const { return Beats.Find(Event); }
 
 	static const FSOReloadShowData& Get();

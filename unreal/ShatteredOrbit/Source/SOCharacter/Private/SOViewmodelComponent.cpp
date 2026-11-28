@@ -130,13 +130,14 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 	const float InPitch = (-MantleT * 0.5f + AirK * 0.05f + DodgeT * 0.06f) * Free;
 	const float InRoll = (StrafeK * 0.05f + SlideT * 0.22f + MantleT * 0.35f) * Free;
 
-	ReloadK = FMath::FInterpTo(ReloadK, Weapon && Weapon->IsReloading() ? 1.0f : 0.0f, Dt, 7.0f);
+	// (an inspect is SHOWN as a reload is: the same shows, the same blend onto the hold)
+	ReloadK = FMath::FInterpTo(ReloadK, Weapon && (Weapon->IsReloading() || Weapon->IsInspecting()) ? 1.0f : 0.0f, Dt, 7.0f);
 	KeepReloadWork(Weapon, Rig);
 	{
 		// The show (FSOReloadShow): the one the support hand's work asks for, between the shows of the two places the hand is
 		// going from and to (the choreography's anchors; "cur" = wherever the last segment left it), followed on a spring
 		const FSOReloadShowData& Shows = FSOReloadShowData::Get();
-		const bool bReloading = Weapon && Weapon->IsReloading() && Rig;
+		const bool bReloading = Weapon && (Weapon->IsReloading() || Weapon->IsInspecting()) && Rig;
 		if (bReloading)
 		{
 			const FSOReloadStyleShow& Style = Shows.For(Rig->GetArchetype(), SOReload::GetStyle(Rig->GetArchetype()));
@@ -170,9 +171,85 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 					HandAlpha = AheadAlpha;
 				}
 			}
+			// An inspect's LOOK (the pose's "show" channel, SOReload::BuildInspect): where the gun is held to be looked at
+			// while the hands only hold it: the reload shows' "look_left" and "look_right" (a handgun's "hand_left" /
+			// "hand_right"). Where an inspect's hand goes to work a part, a handle, a slide, a cylinder, the gun is shown
+			// for that part exactly as a reload shows it.
+			const bool bLook = P.bShow;
+			FSOReloadShow LookNow;
+			// (an inspect's "fore" IS the hands' own hold: the gun is home, in the hold it came up from, as the support
+			// hand lands on the fore end again. Brought to a show's fore place first and home only after, a long fore
+			// end was still out of the support arm's reach as the hand arrived: the arm straight and the palm 4 cm short of
+			// the gun for a tenth of a second after every inspect, ShatteredOrbit.Hold.AlwaysInHand on the living launcher)
+			ShowHome = 0.0f;
+			if (bLook)
+			{
+				auto IsHome = [&](FName Name) { return Name == NFore || Name.IsNone(); };
+				const float Al = FMath::Clamp(P.ShowAlpha, 0.0f, 1.0f);
+				ShowHome = (IsHome(P.ShowA) ? 1.0f - Al : 0.0f) + (IsHome(P.ShowB) ? Al : 0.0f);
+			}
+			if (bLook)
+			{
+				static const FName NLookLeft(TEXT("look_left")), NLookRight(TEXT("look_right")), NHandLeft(TEXT("hand_left")), NHandRight(TEXT("hand_right"));
+				const bool bHandgunLook = Rig->IsHandgun();
+				auto LookOf = [&](FName Name) -> FSOReloadShow
+				{
+					if (Name == NCur)
+					{
+						FSOReloadShow Was;
+						FMemory::Memcpy(Was.V, ShowCur, sizeof(Was.V));
+						return Was;
+					}
+					if (Name == NFore || Name.IsNone())
+					{
+						return Style.For(NFore);
+					}
+					const FName Mapped = !bHandgunLook ? Name : (Name == NLookLeft ? NHandLeft : (Name == NLookRight ? NHandRight : Name));
+					return Shows.Look(Rig->GetArchetype(), SOReload::GetStyle(Rig->GetArchetype()), Mapped);
+				};
+				LookNow = FSOReloadShow::Lerp(LookOf(P.ShowA), LookOf(P.ShowB), FMath::Clamp(P.ShowAlpha, 0.0f, 1.0f));
+			}
+			static const FName NPumpAnchor(TEXT("pump")), NMagAnchor(TEXT("mag")), NMagBaseAnchor(TEXT("magbase")), NCradleAnchor(TEXT("cradle")), NCupAnchor(TEXT("cup"));
+			// (an inspect: a part that is WORKED, a handle, a bolt, a slide, a flap, is shown where the look has the gun,
+			// the gun only rolled for the part as its reload rolls it. The reload's own place for the part is another, the
+			// firing hand at the foot of the picture for the work: most of a long gun was under the picture through the
+			// check, and the gun came in and went out again between two looks)
+			auto Worked = [&](const FSOReloadShow& ForPart) -> FSOReloadShow
+			{
+				if (!bLook)
+				{
+					return ForPart;
+				}
+				FSOReloadShow Out = LookNow;
+				Out.V[5] = ForPart.V[5];
+				return Out;
+			};
+			auto ShowOf = [&](FName Anchor) -> FSOReloadShow
+			{
+				// (in an inspect the hands' hold, on the fore end, under the gun at its magazine or with the gun laid in the
+				// palm, and a pump eased back, are where the LOOK has the gun: a reload shows the first and the last low,
+				// at the ready)
+				if (bLook && (Anchor == NFore || Anchor == NPumpAnchor || Anchor == NMagAnchor || Anchor == NMagBaseAnchor || Anchor == NCradleAnchor || Anchor == NCupAnchor
+					|| Anchor.IsNone()))
+				{
+					return LookNow;
+				}
+				return Worked(Style.For(Anchor));
+			};
 			FSOReloadShow From, To;
-			FMemory::Memcpy(From.V, bHand && HandA != NCur ? Style.For(HandA).V : ShowCur, sizeof(From.V));
-			FMemory::Memcpy(To.V, !bHand ? Style.Base.V : (HandB != NCur ? Style.For(HandB).V : From.V), sizeof(To.V));
+			if (bHand && HandA != NCur)
+			{
+				From = ShowOf(HandA);
+			}
+			else if (bHand || !bLook)
+			{
+				FMemory::Memcpy(From.V, ShowCur, sizeof(From.V));
+			}
+			else
+			{
+				From = LookNow;
+			}
+			To = !bHand ? (bLook ? LookNow : Style.Base) : (HandB != NCur ? ShowOf(HandB) : From);
 			// (the gun is turned for the hand's next job while the hand is still on its way there, done by six tenths of the
 			// way: turned evenly with the hand, it was still showing the last job as the hand arrived for this one)
 			const float T = bHand ? FMath::Clamp(HandAlpha * 1.65f, 0.0f, 1.0f) : 1.0f;
@@ -183,7 +260,7 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 			const float Open = FMath::SmoothStep(0.03f, 0.3f, FMath::Abs(P.Hatch));
 			if (Open > 0.0f)
 			{
-				Want = FSOReloadShow::Lerp(Want, Style.Base, Open);
+				Want = FSOReloadShow::Lerp(Want, Worked(Style.Base), Open);
 			}
 			FMemory::Memcpy(ShowWant, Want.V, sizeof(ShowWant));
 			// (and the show of the place the hand is flying to NOW: where the gun will be when it arrives, for the rig)
@@ -199,9 +276,8 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 			}
 			if (bShowFlight)
 			{
-				FSOReloadShow Arrive;
-				FMemory::Memcpy(Arrive.V, Style.For(P.HandAnchorB).V, sizeof(Arrive.V));
-				FMemory::Memcpy(ShowTo, FSOReloadShow::Lerp(Arrive, Style.Base, Open).V, sizeof(ShowTo));
+				const FSOReloadShow Arrive = ShowOf(P.HandAnchorB);
+				FMemory::Memcpy(ShowTo, FSOReloadShow::Lerp(Arrive, Worked(Style.Base), Open).V, sizeof(ShowTo));
 			}
 			if (!bShowing)
 			{
@@ -230,15 +306,17 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 		SOSpring::Step(JoltTurn, JoltTurnVel, FVector::ZeroVector, Shows.JoltOmega, Shows.JoltZeta, Dt);
 	}
 	const bool bInspect = Weapon && Weapon->IsInspecting();
-	InspectK = FMath::FInterpTo(InspectK, bInspect ? 1.0f : 0.0f, Dt, 9.0f);
+	// (in at once; out at a lowering's pace: an inspect begun from the relaxed carry holds the gun at the ready, and let go
+	// at the same rate the gun dropped back into its carry in a fifth of a second, the hands' turn behind it)
+	InspectK = FMath::FInterpTo(InspectK, bInspect ? 1.0f : 0.0f, Dt, bInspect ? 9.0f : 3.2f);
 
 	// The reload's own moves of the gun (reload.js: the cant, the lift, the slap), a share of them in the hands: the gun
 	// works in them and never leaves them (the owner's ULTIMATE rule, 2026-11-23: "all players hands must always at all
 	// times be on this ... to ensure we get no floating guns"; whole, they swung the gun up beside the head).
 	static const float Zero[6] = { 0, 0, 0, 0, 0, 0 };
-	// (an inspect's moves are the gun shown to the eyes: turned whole about the firing hand, below, not a share of them here)
-	const float* G = Weapon && !bInspect ? Weapon->GetPose().Gun : Zero;
-	const float GunMoves = FSOReloadShowData::Get().GunMoves;
+	// (an inspect's are the small moves of its handling alone, whole: where the gun is and how it is turned is its show)
+	const float* G = Weapon ? Weapon->GetPose().Gun : Zero;
+	const float GunMoves = bInspect ? 1.0f : FSOReloadShowData::Get().GunMoves;
 
 	const bool bHandgun = Data && Data->MuzzleLocation.Y < 35.0f;
 	USceneComponent* Held = Character->GetGunHold();
@@ -318,29 +396,6 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 		const FTransform Ride(FRotator(FMath::RadiansToDegrees(PX), FMath::RadiansToDegrees(-PY), FMath::RadiansToDegrees(-PZ)),
 			FVector(-TZ * 100.0f, TX * 100.0f, TY * 100.0f));
 		Hold = Ride * Hold;
-	}
-	// The inspect (ASOWeapon::IsInspecting, SOReload::BuildInspect; the owner, 2026-11-24, a video of first-person guns:
-	// "its satisfying animations"): the gun turned about the FIRING hand's place on it, as a wrist turns a gun in the hand,
-	// and moved up and in toward the eyes, whole: a reload's moves are the gun working in the hands (a third of them, above),
-	// these are the gun shown to the eyes. The hands' reach below keeps the gun where the arms can hold it.
-	if (bInspect && Rig && Rig->IsBuilt())
-	{
-		const float* S = Weapon->GetPose().Gun;
-		FVector Grip = FVector::ZeroVector;
-		FTransform RT, LT;
-		if (Rig->GetHandTargets(RT, LT))
-		{
-			Grip = Rig->GetComponentTransform().InverseTransformPosition(RT.GetLocation());
-		}
-		// (a long gun about its middle, between its two hands, at the grip's height: both hands go with it)
-		if (!bHandgun)
-		{
-			const FBox GunBox = Rig->GetRigBounds();
-			Grip.X = FMath::Clamp(static_cast<float>(GunBox.GetCenter().X), static_cast<float>(Grip.X), static_cast<float>(Grip.X) + 25.0f);
-		}
-		const FQuat Turn = FRotator(FMath::RadiansToDegrees(S[3]), FMath::RadiansToDegrees(-S[4]), FMath::RadiansToDegrees(-S[5])).Quaternion();
-		const FVector Shift(-S[2] * 100.0f, S[0] * 100.0f, S[1] * 100.0f);     // (the gun's frame: forward, right, up)
-		Hold = FTransform(Turn, Grip - Turn.RotateVector(Grip) + Shift) * Hold;
 	}
 	// Walking off the sights the gun rides steadier than the shoulder carries it: its place against the eyes' steady place
 	// (the view's turn at the eyes' height on the capsule) follows the body's hold through a soft spring (the owner,
@@ -458,7 +513,7 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 	if (USOGunRigComponent* Shown = Weapon ? Weapon->GetRig() : nullptr)
 	{
 		FTransform Lead = FTransform::Identity, Left = FTransform::Identity;
-		if (bShowing && bShowFlight && Weapon->IsReloading() && Ads < 0.99f)
+		if (bShowing && bShowFlight && (Weapon->IsReloading() || Weapon->IsInspecting()) && Ads < 0.99f)
 		{
 			const FTransform Frame = ShowFrame(Character);
 			if (bFlightBegan)
@@ -466,7 +521,7 @@ void USOViewmodelComponent::UpdateHold(float DeltaTime)
 				FlightHold = Hold.GetRelativeTransform(Frame);
 				bFlightBegan = false;
 			}
-			const float In = ReloadK * ReloadK * (3.0f - 2.0f * ReloadK);
+			const float In = ReloadK * ReloadK * (3.0f - 2.0f * ReloadK) * (1.0f - ShowHome);
 			FTransform Laid;
 			Laid.Blend(FTransform::Identity, ReloadPose(Character).Inverse() * Hold, In);
 			const FTransform RigNow = Shown->GetComponentTransform();
@@ -719,7 +774,8 @@ FTransform USOViewmodelComponent::OffTheShoulder(const ASOCharacter* Character, 
 	FVector Pocket, Chest;
 	GetShoulderPoints(Character, Pocket, Chest);
 	const FQuat Facing = FRotator(0.0f, Character->GetAimRotation().Yaw, 0.0f).Quaternion();
-	const float Reload = ReloadK * ReloadK * (3.0f - 2.0f * ReloadK) * (1.0f - Ads);
+	// (an inspect's show goes out as it comes home, ShowHome)
+	const float Reload = ReloadK * ReloadK * (3.0f - 2.0f * ReloadK) * (1.0f - Ads) * (1.0f - ShowHome);
 	if (RunT > 1e-3f || Reload > 1e-3f)
 	{
 		// (as the gun's data says: low, short, high; a gun that says nothing, a handgun high and anything else low)
@@ -741,8 +797,20 @@ FTransform USOViewmodelComponent::OffTheShoulder(const ASOCharacter* Character, 
 
 void USOViewmodelComponent::KeepReloadWork(const ASOWeapon* Weapon, const USOGunRigComponent* Rig)
 {
-	if (!Weapon || !Rig || !Rig->IsBuilt() || ((Weapon->IsReloading() || ReloadK > 0.02f) && ReloadWorkRig.Get() == Rig))
+	const bool bForInspect = Weapon && Weapon->IsInspecting();
+	if (!Weapon || !Rig || !Rig->IsBuilt()
+		|| ((Weapon->IsReloading() || bForInspect || ReloadK > 0.02f) && ReloadWorkRig.Get() == Rig && (bWorkForInspect == bForInspect || !(Weapon->IsReloading() || bForInspect))))
 	{
+		return;
+	}
+	bWorkForInspect = bForInspect;
+	if (bForInspect)
+	{
+		// (an inspect works nothing in particular: what is kept in the picture is the gun's own middle)
+		const FBox Whole = Rig->GetRigBounds();
+		ReloadWork = FVector(Whole.GetCenter().X, 0.0f, Whole.GetCenter().Z);
+		ReloadSide = FVector2D(-1.0f, 0.0f);
+		ReloadWorkRig = Rig;
 		return;
 	}
 	// The part the hands work in this gun's reload (SOReload::GetStyle): a revolver's cylinder (the crane swings it out to

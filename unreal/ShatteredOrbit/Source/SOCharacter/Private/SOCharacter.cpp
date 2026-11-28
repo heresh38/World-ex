@@ -1111,7 +1111,13 @@ void ASOCharacter::Tick(float DeltaSeconds)
 		{
 			MarkCombat();
 		}
-		const bool bReady = bAiming || (bLocalOrServer ? GetWorld()->GetTimeSeconds() < CombatUntil : bCombatReady);
+		// (and for as long as the gun is looked over: an inspect brings the gun up to be handled, and the BODY with it.
+		// Begun from the relaxed carry, the gun alone came up to the ready hold while the body stood as it carries a gun,
+		// upright and square: not turned to the gun as it is at the ready, its support shoulder back, and a fore end far
+		// out on the gun was out of that arm's reach as the hand came back to it, the arm straight and the palm 7 cm
+		// short, ShatteredOrbit.Hold.AlwaysInHand on the living launcher)
+		const bool bLooking = Weapon && Weapon->IsInspecting();
+		const bool bReady = bAiming || (bLocalOrServer ? (GetWorld()->GetTimeSeconds() < CombatUntil || bLooking) : bCombatReady);
 		if (HasAuthority())
 		{
 			bCombatReady = bReady;

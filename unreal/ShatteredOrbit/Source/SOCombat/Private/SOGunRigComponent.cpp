@@ -22,6 +22,8 @@ namespace
 	const FName NFore(TEXT("fore"));
 	const FName NPouch(TEXT("pouch"));
 	const FName NMagBase(TEXT("magbase"));
+	const FName NCradle(TEXT("cradle"));
+	const FName NCup(TEXT("cup"));
 }
 
 // --- Hand grips ---------------------------------------------------------------------------------
@@ -348,6 +350,7 @@ void USOGunRigComponent::Build(const USOWeaponData* Data)
 		}
 	}
 	Foregrip = Data->ForegripLocation;
+	bCradleFound = false;
 	Muzzle = Data->MuzzleLocation;
 	Archetype = Data->Archetype;
 	bHandgun = Data->MuzzleLocation.Y < 35.0f; // short barrel, the support hand on the grip
@@ -441,6 +444,14 @@ float USOGunRigComponent::SpinFreeForAnchor(FName Anchor) const
 	{
 		return 120.0f;                                           // (round a magazine: from its side, or end on from below)
 	}
+	if (Anchor == NCradle)
+	{
+		return 75.0f;                                            // (a gun laid in the palm: across it, or along it, as the arm comes)
+	}
+	if (Anchor == NCup)
+	{
+		return 70.0f;                                            // (a palm under a handgun's butt: from wherever the arm comes)
+	}
 	return 180.0f;                                               // (a palm under a floor plate, a pinch of rounds, a flap: from wherever the arm comes)
 }
 
@@ -470,6 +481,24 @@ FSOFingerPose USOGunRigComponent::FingersForAnchor(FName Anchor) const
 	if (Anchor == NMag || Anchor == NSpare || Anchor == TEXT("biomass"))
 	{
 		return FSOFingerPose::Wrap(0.85f);
+	}
+	if (Anchor == NCup)
+	{
+		// (a handgun's butt stood in the palm: the fingers bent up at their roots in front of the grip, over the firing
+		// hand's own, together; the thumb beside it)
+		const float I[3] = { 66, 34, 14 }, M[3] = { 70, 36, 14 }, Rg[3] = { 72, 38, 16 }, P[3] = { 74, 40, 16 }, T[3] = { 16, 14, 10 };
+		FSOFingerPose Cup = FSOFingerPose::Make(I, M, Rg, P, T);
+		Cup.Together = 0.9f;
+		return Cup;
+	}
+	if (Anchor == NCradle)
+	{
+		// (the gun laid in the palm: the fingers bent at their roots round its lower edge and lying under it, together;
+		// the thumb forward along its flank)
+		const float I[3] = { 68, 24, 10 }, M[3] = { 72, 26, 10 }, Rg[3] = { 74, 28, 12 }, P[3] = { 76, 30, 12 }, T[3] = { 6, 8, 6 };
+		FSOFingerPose Lay = FSOFingerPose::Make(I, M, Rg, P, T);
+		Lay.Together = 0.7f;
+		return Lay;
 	}
 	if (Anchor == TEXT("round") || Anchor == TEXT("shell") || Anchor == TEXT("loader") || Anchor == TEXT("cyl") || Anchor == TEXT("ejector"))
 	{
@@ -708,6 +737,23 @@ FVector USOGunRigComponent::ResolveAnchor(FName Anchor) const
 	};
 
 	if (Anchor == NFore || Anchor.IsNone()) return Foregrip;
+	if (Anchor == NCradle)
+	{
+		const FVector C = GetCradle();
+		return FVector(-C.Y, C.X, C.Z);                         // (rig space -> mesh space: MeshToRig the other way)
+	}
+	if (Anchor == NCup)
+	{
+		// under the butt: a magazine's floor plate, or the foot of a grip that holds none (a revolver's, a light
+		// handgun's), a little behind the grip's top as a grip is raked
+		if (const UStaticMeshComponent* Mag = GetPart(NMag))
+		{
+			return MagPoint(Mag, 0.0f);
+		}
+		const FBox Box = GetRigBounds();
+		const FVector C(-3.5f, 0.0f, Box.Min.Z);
+		return FVector(-C.Y, C.X, C.Z);
+	}
 	if (Anchor == NPouch)
 	{
 		// a place on the holder's own body (the reload seen, 2026-11-24): kept as a point under the gun, it went up with a
@@ -792,6 +838,21 @@ FSOHandGrip USOGunRigComponent::GripForAnchor(FName Anchor) const
 	{
 		return bHasHold ? Hold.Support : (bHandgun ? HandgunSupportGrip() : SupportGrip(MeshToRig(Foregrip)));
 	}
+	if (Anchor == NCup)
+	{
+		// A handgun's butt stood in the palm (the hold a shooter shows a pistol in: its flanks are clear, where the two
+		// hands' wrap covers its left): the palm up under the floor plate, a little ahead of it, the fingers forward and
+		// bent up in front of the grip.
+		return FSOHandGrip::AtPalm(Point + FVector(0.4f, 0.0f, -0.8f), FVector(1.0f, 0.0f, 0.0f), FVector(0.0f, -1.0f, 0.0f), true);
+	}
+	if (Anchor == NCradle)
+	{
+		// The gun laid in the hand: the palm on its left flank by the lower edge (palm normal +Y), the hand ACROSS the gun,
+		// wrist toward its top and fingers toward its underside, the thumb forward. Rolled onto its left side to show its
+		// right, the gun lies in this palm and the forearm comes to it from below and the left (the hand may turn about
+		// its palm on the flank, SpinFreeForAnchor: along the gun where the arm comes from behind it).
+		return FSOHandGrip::AtPalm(GetCradle(), FVector(0.15f, 0.0f, -1.0f), FVector(1.0f, 0.0f, 0.0f), true);
+	}
 	if (Anchor == TEXT("pump"))
 	{
 		return SupportGrip(Point - FVector(0.0f, 0.0f, 2.5f)); // palm under the forend
@@ -809,6 +870,135 @@ FSOHandGrip USOGunRigComponent::GripForAnchor(FName Anchor) const
 		return FSOHandGrip::AtPalm(Point + FVector(0.0f, 1.0f, 0.8f), FVector(0.0f, 0.8f, -0.6f), FVector(-1.0f, 0.0f, 0.0f), true);
 	}
 	return MagGrip(Point); // mag, spare, pouch, cyl, ejector, loader, shell, round, hatch, biomass, free
+}
+
+FVector USOGunRigComponent::GetCradle() const
+{
+	if (bCradleFound)
+	{
+		return CradlePoint;
+	}
+	const FBox Box = GetRigBounds();
+	const FVector Fore = MeshToRig(Foregrip);
+	// Along the gun: clear of the magazine (the fingers go under the gun there), no further out than the fore end's hold
+	float Along = 12.0f;
+	if (const UStaticMeshComponent* Mag = GetPart(NMag))
+	{
+		if (const UStaticMesh* Mesh = Mag->GetStaticMesh())
+		{
+			FVector Corners[8];
+			Mesh->GetBoundingBox().GetVertices(Corners);
+			const FTransform InMesh = PartInMesh(Mag);
+			// (a magazine's middle, half its depth and half a hand: a curved one's foot stands well ahead of where it
+			// meets the gun, and from its foremost point the hand was put out by the muzzle)
+			float Front = -1.0e6f, Back = 1.0e6f;
+			for (const FVector& C : Corners)
+			{
+				const float X = static_cast<float>(MeshToRig(InMesh.TransformPosition(C)).X);
+				Front = FMath::Max(Front, X);
+				Back = FMath::Min(Back, X);
+			}
+			Along = FMath::Min(Front + 5.5f, 0.5f * (Front + Back) + 8.0f);
+		}
+	}
+	Along = FMath::Clamp(Along, 9.0f, FMath::Max(static_cast<float>(Fore.X), 11.0f));
+	// (with no shape to ask: the bounds' own flank, a little under its middle)
+	FVector Found(Along, Box.Min.Y, FMath::Lerp(Box.Min.Z, Box.Max.Z, 0.42f));
+	if (!GunSpace || !GetWorld() || !bBuilt)
+	{
+		return Found;
+	}
+	// The flank at every height there: the first thing a line from the left meets on the gun's own meshes (they answer
+	// shape queries for the length of this, as for the hands' fit: USOLocomotionAnimInstance::FitGrip)
+	TArray<USceneComponent*> Children;
+	GunSpace->GetChildrenComponents(true, Children);
+	TArray<UStaticMeshComponent*> Parts;
+	TArray<TEnumAsByte<ECollisionEnabled::Type>> Was;
+	for (USceneComponent* Child : Children)
+	{
+		UStaticMeshComponent* Part = Cast<UStaticMeshComponent>(Child);
+		if (Part && Part->GetStaticMesh() && Part->IsVisible() && Part != Spare)
+		{
+			Was.Add(Part->GetCollisionEnabled());
+			Part->SetCollisionResponseToAllChannels(ECR_Ignore);
+			Part->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			Parts.Add(Part);
+		}
+	}
+	const FTransform RigT = GetComponentTransform();
+	const float From = -40.0f, To = 6.0f, Step = 0.5f, Z0 = static_cast<float>(Box.Min.Z) - 6.0f;
+	const int32 Num = FMath::CeilToInt((static_cast<float>(Box.Max.Z) + 4.0f - Z0) / Step) + 1;
+	TArray<float> Left;                                         // (how far left the flank stands at each height; 1e6: nothing there)
+	Left.Init(1.0e6f, Num);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SOCradle), true);
+	bool bAny = false;
+	for (int32 i = 0; i < Num; ++i)
+	{
+		const float Z = Z0 + Step * i;
+		const FVector A = RigT.TransformPosition(FVector(Along, From, Z)), B = RigT.TransformPosition(FVector(Along, To, Z));
+		float Best = 2.0f;
+		FHitResult Hit;
+		for (UStaticMeshComponent* Part : Parts)
+		{
+			if (Part->LineTraceComponent(Hit, A, B, Params) && Hit.Time < Best)
+			{
+				Best = Hit.Time;
+			}
+		}
+		if (Best <= 1.0f)
+		{
+			Left[i] = From + (To - From) * Best;
+			bAny = true;
+		}
+	}
+	for (int32 i = 0; i < Parts.Num(); ++i)
+	{
+		Parts[i]->SetCollisionEnabled(Was[i]);
+	}
+	if (bAny)
+	{
+		// The body round the bore: from the bore's height down, as far as the flank goes on without stepping in (a
+		// magazine, a post or a loop under the gun is narrower than the gun: not its edge), and up the same way
+		const float Bore = static_cast<float>(MeshToRig(Muzzle).Z);
+		int32 Mid = FMath::Clamp(FMath::RoundToInt((Bore - Z0) / Step), 0, Num - 1);
+		for (int32 Off = 0; Off < Num && Left[Mid] > 1.0e5f; ++Off)
+		{
+			for (const int32 Try : { Mid - Off, Mid + Off })
+			{
+				if (Left.IsValidIndex(Try) && Left[Try] < 1.0e5f)
+				{
+					Mid = Try;
+					break;
+				}
+			}
+		}
+		float Widest = Left[Mid];
+		int32 Low = Mid, High = Mid;
+		for (int32 i = Mid - 1; i >= 0 && Left[i] < 1.0e5f && Left[i] <= Widest + 1.0f; --i)
+		{
+			Widest = FMath::Min(Widest, Left[i]);
+			Low = i;
+		}
+		for (int32 i = Mid + 1; i < Num && Left[i] < 1.0e5f && Left[i] <= Widest + 1.5f; ++i)
+		{
+			High = i;
+		}
+		const float ZLow = Z0 + Step * Low, ZHigh = Z0 + Step * High;
+		// (the palm's middle a hand's half above the lower edge: the knuckles at the edge, the fingers under the gun)
+		const float ZPalm = FMath::Min(ZLow + 3.3f, 0.5f * (ZLow + ZHigh));
+		float YPalm = 1.0e6f;
+		for (int32 i = Low; i <= High; ++i)
+		{
+			if (FMath::Abs(Z0 + Step * i - ZPalm) <= 1.6f)
+			{
+				YPalm = FMath::Min(YPalm, Left[i]);
+			}
+		}
+		Found = FVector(Along, YPalm < 1.0e5f ? YPalm : Widest, ZPalm);
+	}
+	CradlePoint = Found;
+	bCradleFound = true;
+	return CradlePoint;
 }
 
 bool USOGunRigComponent::GetHandTargets(FTransform& OutRight, FTransform& OutLeft) const

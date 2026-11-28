@@ -77,6 +77,12 @@ struct SOCOMBAT_API FSOReloadPose
 	float HandA[6] = { 0, 0, 0, 0, 0, 0 };
 	float HandB[6] = { 0, 0, 0, 0, 0, 0 };
 	float HandAlpha = 0.0f;
+	/** An inspect's LOOK (the channel "show", keyed like the hand's by name): the two named shows the gun is between and
+	 *  how far (USOViewmodelComponent lays the gun in them: the reload shows' "look_left" / "look_right", "fore" = the
+	 *  hold, "cur" = wherever the last segment left it). A reload has none: its gun is shown for the place its hand is at. */
+	bool bShow = false;
+	FName ShowA, ShowB;
+	float ShowAlpha = 0.0f;
 	/** Counts segments, so rigs can remember where the hand was when one began (anchor "cur"). */
 	int32 Segment = 0;
 

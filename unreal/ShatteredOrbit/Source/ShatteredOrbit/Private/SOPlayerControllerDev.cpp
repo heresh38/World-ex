@@ -2849,7 +2849,20 @@ void ASOPlayerController::SOCaptureSeries(int32 bQuitWhenDone, int32 Set)
 				Hud->bShowHUD = false;
 			}
 		});
-		const float Moments[] = { 0.08f, 0.2f, 0.34f, 0.46f, 0.6f, 0.74f, 0.9f };
+		// (slowed, so a picture's frame costs the inspect little: at full speed a moment came a fifth of a second late)
+		TArray<float> Moments = { 0.07f, 0.17f, 0.29f, 0.41f, 0.53f, 0.65f, 0.78f, 0.92f };
+		// (-SOInspectMoments=<n>: that many moments, evenly through the inspect: for the moves between two looks)
+		if (int32 Count = 0; FParse::Value(FCommandLine::Get(), TEXT("SOInspectMoments="), Count) && Count >= 2)
+		{
+			Moments.Reset();
+			for (int32 i = 0; i < Count; ++i)
+			{
+				Moments.Add(0.04f + 0.92f * i / (Count - 1));
+			}
+		}
+		float InspectSlow = 0.25f;
+		FParse::Value(FCommandLine::Get(), TEXT("SOInspectSlow="), InspectSlow);
+		InspectSlow = FMath::Clamp(InspectSlow, 0.02f, 1.0f);
 		for (const FString& Gun : Guns)
 		{
 			for (int32 Pass = 0; Pass < 2; ++Pass)
@@ -2867,18 +2880,20 @@ void ASOPlayerController::SOCaptureSeries(int32 bQuitWhenDone, int32 Set)
 						H->EquipInstance(W);
 					}
 				});
-				Do(1.5f, [=]()
+				Do(1.5f, [=, this]()
 				{
 					if (ASOWeapon* W = Weapon())
 					{
 						W->StartInspect();
 					}
+					UGameplayStatics::SetGlobalTimeDilation(this, InspectSlow);
 				});
-				for (int32 i = 0; i < UE_ARRAY_COUNT(Moments); ++i)
+				for (int32 i = 0; i < Moments.Num(); ++i)
 				{
 					auto Ready = Progress(Moments[i]);
 					Snap(0.0f, *FString::Printf(TEXT("in_%s_%s_%d"), *Gun, V, i), [=]() { return Ready(); });
 				}
+				Act([=, this]() { UGameplayStatics::SetGlobalTimeDilation(this, 1.0f); });
 				Do(2.0f, []() {});
 			}
 		}

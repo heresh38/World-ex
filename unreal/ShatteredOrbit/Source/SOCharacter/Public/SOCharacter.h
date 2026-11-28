@@ -489,6 +489,9 @@ public:
 	void MarkCombat();
 	/** Back to relaxed at once (a capture's next gun; nothing else). */
 	void CancelCombat() { CombatUntil = -1000.0; CombatReady = 0.0f; }
+	/** The fight is over NOW: the gun is lowered from the ready as it is when its time runs out, eased (a test's way to
+	 *  the lowering without the wait). */
+	void EndCombat() { CombatUntil = -1000.0; }
 	virtual void OnTookDamage(AActor* Source, float Amount, bool bCrit) override;
 	/** Nothing carried: no gun in the hands or on the body, the body in its own idle (an outfit's pictures). */
 	void SetEmptyHanded(bool bOn) { bEmptyHanded = bOn; }

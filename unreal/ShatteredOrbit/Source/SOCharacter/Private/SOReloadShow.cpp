@@ -123,6 +123,20 @@ namespace
 	}
 }
 
+const FSOReloadShow& FSOReloadShowData::Look(FName Archetype, FName Style, FName Name) const
+{
+	const FSOReloadStyleShow& Own = For(Archetype, Style);
+	if (const FSOReloadShow* Show = Own.Anchors.Find(Name))
+	{
+		return *Show;
+	}
+	if (const FSOReloadShow* Show = Default.Anchors.Find(Name))
+	{
+		return *Show;
+	}
+	return Own.Base;
+}
+
 const FSOReloadStyleShow& FSOReloadShowData::For(FName Archetype, FName Style) const
 {
 	if (const FSOReloadStyleShow* Own = Styles.Find(Archetype))

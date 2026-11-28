@@ -1064,7 +1064,20 @@ bool FSOAlwaysInHandTest::RunTest(const FString& Parameters)
 			// the inspect: the gun looked over and its parts worked, both hands on it from its first frame to its last
 			W.Run(0.3f);
 			Gun->StartInspect();
-			Hold(TEXT("inspecting"), 3.9f, [&]() {});
+			// (from its first frame to a little past its last, the gun at the ready: held for a fixed 3.9 s, the tail was
+			// whatever the hold happened to be doing by then, and a gun whose readiness ran out at that moment was caught
+			// half lowered, one run and not the next)
+			Hold(TEXT("inspecting"), FMath::Max(Gun->GetReloadDuration(), 0.5f) + 0.3f, [&]() { Player->MarkCombat(); });
+			// the gun lowered again from the ready to its relaxed carry: every frame of the way down
+			Player->EndCombat();
+			Hold(TEXT("lowering"), 1.5f, [&]() {});
+			// and looked over from the relaxed carry, which it goes back to by itself when the inspect is over (the test
+			// view's pass alone: the hold is one body's in both)
+			if (Pass == 1)
+			{
+				Gun->StartInspect();
+				Hold(TEXT("inspected from the relaxed carry"), FMath::Max(Gun->GetReloadDuration(), 0.5f) + 1.1f, [&]() {});
+			}
 			if (Pass == 1)
 			{
 				continue;   // (the body moves the same whichever view is on it: the movement once)

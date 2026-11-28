@@ -19,6 +19,7 @@ namespace
 	const FName NSpin(TEXT("spin"));
 	const FName NHatch(TEXT("hatch"));
 	const FName NHand(TEXT("hand"));
+	const FName NShow(TEXT("show"));
 	const FName NFore(TEXT("fore"));
 	const FName NPouch(TEXT("pouch"));
 	const FName NDrop(TEXT("drop"));
@@ -232,6 +233,23 @@ void FSOReloadPlayer::Sample(const FSOReloadSegment& Segment, float T)
 		FMemory::Memcpy(Pose.HandA, A.V, sizeof(Pose.HandA));
 		FMemory::Memcpy(Pose.HandB, B.V, sizeof(Pose.HandB));
 		Pose.HandAlpha = Ease(B.Ease, F);
+	}
+	// (an inspect's look: the named show the gun is in, keyed like the hand)
+	if (const TArray<FSOKey>* Keys = Segment.Channels.Find(NShow); Keys && Keys->Num() > 0)
+	{
+		int32 K = 0;
+		while (K < Keys->Num() - 1 && (*Keys)[K + 1].T <= T) { ++K; }
+		const FSOKey& A = (*Keys)[K];
+		const FSOKey& B = (*Keys)[FMath::Min(K + 1, Keys->Num() - 1)];
+		const float F = (&A == &B || T <= A.T) ? 0.0f : FMath::Min(1.0f, (T - A.T) / FMath::Max(1e-6f, B.T - A.T));
+		Pose.bShow = true;
+		Pose.ShowA = A.Anchor;
+		Pose.ShowB = B.Anchor;
+		Pose.ShowAlpha = Ease(B.Ease, F);
+	}
+	else
+	{
+		Pose.bShow = false;
 	}
 }
 
@@ -1075,30 +1093,6 @@ namespace SOReload
 	// The inspect (SOReload.h BuildInspect): the gun shown, its manual of arms worked as a shooter checks a gun, shown
 	// again from the other side, and back into the hands' hold. Nothing is loaded or spent.
 
-	/** Where the gun is held to be looked at (the gun channel, about the firing hand's place on it): up and in toward the
-	 *  eyes with its left flank turned to them (L), then turned over, the top and the right flank to them (R). A handgun
-	 *  is turned further: a wrist turns it in the hand, as a long gun's two hands cannot. */
-	static void InspectShows(bool bHandgun, F6& OutL, F6& OutR)
-	{
-		if (bHandgun)
-		{
-			OutL = F6{ -0.06f, 0.07f, 0.06f, 0.42f, -0.32f, -0.75f };
-			OutR = F6{ -0.07f, 0.08f, 0.05f, 0.48f, 0.22f, 1.15f };
-		}
-		else
-		{
-			// (a long gun turned about its middle, between the hands, so both go with it: the muzzle swung right and the top
-			// canted away to show the left flank, then the muzzle back left and canted the other way for the top and the
-			// right. Turned about its bore alone it kept pointing away and the eyes saw its back end; swung about the firing
-			// hand, the fore end went 8 cm past the support arm's reach)
-			OutL = F6{ -0.07f, 0.06f, 0.02f, 0.16f, -0.5f, -0.5f };      // (swung 0.6 and canted 0.55, the heavy machine gun's support wrist reached 80.7)
-			OutR = F6{ -0.06f, 0.07f, 0.02f, 0.2f, 0.3f, 0.85f };
-		}
-	}
-
-	/** The manual of arms worked while the gun is held to be looked at. bOutRight: the check is made with the right flank
-	 *  to the eyes (an ejection port, a charging handle, a bolt, a pump, a top cover), otherwise with the left (a cylinder,
-	 *  a cell, a flap, a hatch). */
 	static FSOReloadSegment InspectCheck(FName Style, FName Own, bool bHorror, const F6& L, const F6& R, bool& bOutRight)
 	{
 		bOutRight = Style == TEXT("pistol") || Style == TEXT("rifle") || Style == TEXT("dmr") || Style == TEXT("carbine") || Style == TEXT("ksmg")
@@ -1169,13 +1163,15 @@ namespace SOReload
 		}
 		if (Style == TEXT("revolver"))
 		{
-			// the cylinder swung out, spun by the thumb and slowing, flicked home with the gun
+			// the cylinder swung out, spun by the thumb and slowing, flicked home with the gun. The hand lets go as it
+			// spins and goes back under the gun: kept on the cylinder until it was flicked home, it covered the gun's
+			// whole left flank for most of the inspect (the pictures of 2026-11-28: a fist where the revolver should be)
 			FSOReloadSegment S = Seg(1.6f);
 			const F6 Cyl{ 0.01f, 0, 0, -0.2f, 0, -0.6f };
 			S.Channels.Add(NGun, { K(0, B), K(0.14f, B.Add(5, -0.12f)), K(0.3f, B.Add(5, -0.16f)), K(0.8f, B.Add(5, -0.16f)),
 				K(0.86f, B.Add(5, 0.22f).Add(3, 0.04f), ESOEase::Out), K(1.0f, B) });
 			S.Channels.Add(NHand, { H(0, TEXT("fore"), Zero), H(0.12f, TEXT("cyl"), Cyl), H(0.3f, TEXT("cyl"), Cyl), H(0.36f, TEXT("cyl"), Cyl.Add(1, 0.012f).Add(0, 0.004f)),
-				H(0.42f, TEXT("cyl"), Cyl), H(0.8f, TEXT("cyl"), Cyl), H(1.0f, TEXT("fore"), Zero) });
+				H(0.42f, TEXT("cyl"), Cyl), H(0.58f, TEXT("fore"), Zero), H(1.0f, TEXT("fore"), Zero) });
 			S.Channels.Add(NCrane, { K1(0, 0), K1(0.12f, 0), K1(0.24f, -1.5f, ESOEase::Back), K1(0.82f, -1.5f), K1(0.88f, 0, ESOEase::Out) });
 			S.Channels.Add(NSpin, { K1(0, 0), K1(0.34f, 0), K1(0.8f, 2.0f * UE_TWO_PI, ESOEase::Out) });
 			Ev(S, 0.1f, TEXT("sfx"), TEXT("latch"));
@@ -1279,14 +1275,25 @@ namespace SOReload
 	{
 		const FName Own = Arch;
 		const FName Style = GetStyle(Arch);
-		F6 L, R;
-		InspectShows(bHandgun, L, R);
+		// Where the gun is held and how it is turned to be looked at is a SHOW, as a reload's is (the channel "show":
+		// USOViewmodelComponent, Data/reload_shows.json "look_left" / "look_right"): the firing hand low in the picture
+		// and the gun turned up about it, its left flank to the eyes, then its top and right (the owner, 2026-11-28:
+		// "the player tilts the gun the wrong way and is not seeable ... gun should tilt so player sees the gun on the
+		// left side of the screen like in reloads"). Until then the gun channel turned the gun whole from its ready hold,
+		// its muzzle swung to the right about its middle: a rifle showed its flank, but a gun with a deep stock showed
+		// its butt, a heavy gun its back plate, and a handgun was held out at arm's length with the forearm across the
+		// picture. The gun channel carries only the small moves of the handling now (a tilt, a settle), from nothing.
+		const F6 L = Zero, R = Zero;
+		const TCHAR* LookL = TEXT("look_left");
+		const TCHAR* LookR = TEXT("look_right");
 		bool bRight = false;
-		const FSOReloadSegment Check = InspectCheck(Style, Own, bHorror, L, R, bRight);
+		FSOReloadSegment Check = InspectCheck(Style, Own, bHorror, L, R, bRight);
+		Check.Channels.Add(NShow, { H(0, bRight ? LookR : LookL, Zero), H(1.0f, bRight ? LookR : LookL, Zero) });
 		TArray<FSOReloadSegment> Segs;
 		// up into the eyes' view, the left flank turned to them
 		FSOReloadSegment Lift = Seg(0.45f);
 		Lift.Channels.Add(NGun, { K(0, Zero), K(0.72f, L.Add(1, 0.006f), ESOEase::Out), K(1.0f, L) });
+		Lift.Channels.Add(NShow, { H(0, TEXT("fore"), Zero), H(1.0f, LookL, Zero, ESOEase::Out) });
 		Lift.Channels.Add(NHand, { H(0, TEXT("fore"), Zero), H(1.0f, TEXT("fore"), Zero) });
 		Ev(Lift, 0.05f, TEXT("sfx"), TEXT("pouch"));                 // (the rustle of a gun handled)
 		Segs.Add(Lift);
@@ -1297,8 +1304,11 @@ namespace SOReload
 		}
 		else
 		{
-			FSOReloadSegment Look = Seg(0.45f);                        // (a look at the left flank first)
+			// (a look at the left flank first, and a good one: it is the look that shows the whole gun, and at 0.45 s a
+			// gun whose check is on its right spent two thirds of its inspect turned away from it)
+			FSOReloadSegment Look = Seg(0.85f);
 			Look.Channels.Add(NGun, { K(0, L), K(1.0f, L2) });
+			Look.Channels.Add(NShow, { H(0, LookL, Zero), H(1.0f, LookL, Zero) });
 			Look.Channels.Add(NHand, { H(0, TEXT("fore"), Zero), H(1.0f, TEXT("fore"), Zero) });
 			Segs.Add(Look);
 		}
@@ -1306,6 +1316,7 @@ namespace SOReload
 		// flew out and back between two grips that were the same)
 		FSOReloadSegment Turn = Seg(0.55f);
 		Turn.Channels.Add(NGun, { K(0, bRight ? L2 : L), K(1.0f, R) });
+		Turn.Channels.Add(NShow, { H(0, LookL, Zero), H(1.0f, LookR, Zero) });
 		Turn.Channels.Add(NHand, { H(0, TEXT("fore"), Zero), H(1.0f, TEXT("fore"), Zero) });
 		Segs.Add(Turn);
 		if (bRight)
@@ -1316,12 +1327,54 @@ namespace SOReload
 		const F6 R2 = R.Add(5, 0.06f).Add(3, -0.03f);
 		FSOReloadSegment Look = Seg(bRight ? 0.3f : 0.45f);
 		Look.Channels.Add(NGun, { K(0, R), K(1.0f, R2) });
+		Look.Channels.Add(NShow, { H(0, LookR, Zero), H(1.0f, LookR, Zero) });
 		Look.Channels.Add(NHand, { H(0, TEXT("fore"), Zero), H(1.0f, TEXT("fore"), Zero) });
 		Segs.Add(Look);
 		FSOReloadSegment Back = Seg(0.42f);
 		Back.Channels.Add(NGun, { K(0, R2), K(0.8f, R2.Scale(-0.06f)), K(1.0f, Zero) });
+		Back.Channels.Add(NShow, { H(0, LookR, Zero), H(1.0f, TEXT("fore"), Zero) });
 		Back.Channels.Add(NHand, { H(0, TEXT("fore"), Zero), H(1.0f, TEXT("fore"), Zero) });
 		Segs.Add(Back);
+		// A long gun is looked at with the support hand UNDER it. In the first look, its left flank to the eyes: at its
+		// magazine (or, where it has none, under the receiver ahead of the grip). Turned over for the second look, its
+		// right flank up: laid in the palm, the hand across the left flank that is now underneath (the rig's "cradle").
+		// The hand leaves the fore end as the gun comes up and goes back to it as the gun comes down. Left on the fore
+		// end, with the gun turned up to the eyes, the forearm lay along the gun from the foot of the picture and hid
+		// its flank; left at the magazine through the second look, the magazine stood out to the right of the rolled
+		// gun and the hand with it, an open palm held up beside the gun (the pictures of the rebuilt inspect). A
+		// handgun's support hand stays wrapped round the firing hand.
+		// A handgun is looked at with its butt stood in the support hand's palm (the rig's "cup"): wrapped round the
+		// firing hand as it shoots, the support hand covered the gun's whole left flank, the one the first look shows.
+		{
+			const FName NRest(bHandgun ? TEXT("cup") : TEXT("mag")), NCradle(bHandgun ? TEXT("cup") : TEXT("cradle")), NLookR(LookR);
+			for (int32 i = 0; i < Segs.Num(); ++i)
+			{
+				TArray<FSOKey>* Keys = Segs[i].Channels.Find(NHand);
+				const TArray<FSOKey>* Shown = Segs[i].Channels.Find(NShow);
+				if (!Keys)
+				{
+					continue;
+				}
+				for (int32 k = 0; k < Keys->Num(); ++k)
+				{
+					const bool bFirst = i == 0 && k == 0, bLast = i == Segs.Num() - 1 && k == Keys->Num() - 1;
+					if ((*Keys)[k].Anchor != NFore || bFirst || bLast)
+					{
+						continue;
+					}
+					// (which look the gun is in as the hand is there: the segment's show at that moment)
+					FName InLook;
+					for (int32 s = 0; Shown && s < Shown->Num(); ++s)
+					{
+						if ((*Shown)[s].T <= (*Keys)[k].T + 1e-4f || s == 0)
+						{
+							InLook = (*Shown)[s].Anchor;
+						}
+					}
+					(*Keys)[k].Anchor = InLook == NLookR ? NCradle : NRest;
+				}
+			}
+		}
 		for (FSOReloadSegment& S : Segs)
 		{
 			for (FSOReloadEvent& E : S.Events)
@@ -1340,6 +1393,7 @@ namespace SOReload
 		FSOReloadSegment S = Seg(FMath::Max(Seconds, 0.05f));
 		const F6 Gun{ From.Gun[0], From.Gun[1], From.Gun[2], From.Gun[3], From.Gun[4], From.Gun[5] };
 		S.Channels.Add(NGun, { K(0, Gun), K(1.0f, Zero, ESOEase::Out) });
+		S.Channels.Add(NShow, { H(0, TEXT("cur"), Zero), H(1.0f, TEXT("fore"), Zero, ESOEase::Out) });
 		S.Channels.Add(NHand, { H(0, TEXT("cur"), Zero), H(0.85f, TEXT("fore"), Zero), H(1.0f, TEXT("fore"), Zero) });
 		auto Home = [&S](FName Name, float V)
 		{

@@ -241,6 +241,9 @@ private:
 	/** Crouched, eased (0 standing .. 1 down): the ready hold's raise comes down with it (FSOStance::ReadyCrouch). */
 	float CrouchK = 0.0f;
 	float CrouchV = 0.0f;
+	/** How much of an inspect's show is the hands' OWN hold (1: all of it): an inspect's show begins at "fore" and ends
+	 *  there, and in an inspect "fore" is the hold the gun came up from and goes back down to, not a show of it. */
+	float ShowHome = 0.0f;
 	float MantleK = 0.0f;
 	float ReloadK = 0.0f;
 	/** How far an inspect (ASOWeapon::IsInspecting) has the gun: it is looked over from the ready hold, never the relaxed
@@ -262,6 +265,8 @@ private:
 	FVector ReloadWork = FVector(10.0f, 0.0f, -8.0f);
 	FVector2D ReloadSide = FVector2D(0.0f, -1.0f);
 	TWeakObjectPtr<const USOGunRigComponent> ReloadWorkRig;
+	/** The work was found for an inspect (the gun's own middle), not a reload (the part it loads through). */
+	bool bWorkForInspect = false;
 	/** The show the gun is in (FSOReloadShow's six numbers, sprung toward the one the hand's work asks), the one a
 	 *  segment began in (the hand anchor "cur"), and whether a reload is under way. */
 	float ShowNow[6] = { 38.0f, 0.55f, 0.64f, 30.0f, 20.0f, 45.0f };
