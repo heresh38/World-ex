@@ -67,6 +67,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "SO|Weather")
 	ESOWeather GetWeather() const { return Target; }
 
+	/** A SHOCK passing through the plants (a blast near the eye): they lash as in a hard gust and settle (the owner's VFX
+	 *  rules, 2026-11-28: "vegetation react to impacts", a "shockwave ring affecting ... foliage"). Amount 0..1. */
+	void Shock(float Amount) { ShockGust = FMath::Max(ShockGust, FMath::Clamp(Amount, 0.0f, 1.0f)); }
+
 	/** Wind velocity (cm/s, horizontal), gusts included. */
 	UFUNCTION(BlueprintPure, Category = "SO|Weather")
 	FVector GetWind() const { return WindVelocity; }
@@ -121,6 +125,7 @@ private:
 	float Time = 0.0f;
 	float WindAngle = 0.6f;
 	FVector WindVelocity = FVector::ZeroVector;
+	float ShockGust = 0.0f;
 	float Gust = 0.0f;
 	float Wetness = 0.0f;
 	/** 0 = under the open sky, 1 = under a roof (the eye): no rain falls indoors or underground, and it sounds far off. */

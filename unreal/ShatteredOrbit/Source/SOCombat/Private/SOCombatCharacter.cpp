@@ -597,6 +597,16 @@ void ASOCombatCharacter::OnAbilityWindUp(ESOAbilitySlot Slot)
 	{
 		Ability->Telegraph(this, *Grant);
 	}
+	// Its CHARGING phase (the owner's VFX rules, 2026-11-28: every major ability has "a visible charging phase"): whatever
+	// its class draws as its warning, its light gathers on its user for as long as it winds up, more the longer
+	if (Grant && Grant->WindUp >= 0.12f && GetWorld() && GetWorld()->GetNetMode() != NM_DedicatedServer)
+	{
+		if (USOFxSubsystem* Fx = GetWorld()->GetSubsystem<USOFxSubsystem>())
+		{
+			Fx->Charge(GetActorLocation() + FVector(0.0f, 0.0f, GetSimpleCollisionHalfHeight() * 0.25f), FMath::Clamp(GetSimpleCollisionHalfHeight() * 1.5f, 90.0f, 260.0f),
+				Grant->WindUp, GetAbilityColor());
+		}
+	}
 }
 
 bool ASOCombatCharacter::IsAbilityActive(ESOAbilitySlot Slot) const

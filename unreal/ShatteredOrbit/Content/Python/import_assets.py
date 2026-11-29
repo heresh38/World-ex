@@ -2177,7 +2177,14 @@ float hexd = max(hp.x * 0.8660254 + hp.y * 0.5, hp.y);
 float cell = 1.0 - smoothstep(0.86, 0.96, hexd);
 float rim = smoothstep(0.6, 0.84, hexd);
 float hex = cell * (0.28 + 0.72 * rim);
-float s = Mode < 0.5 ? dotS : (Mode < 1.5 ? across * head : (Mode < 2.5 ? across * root : (Mode < 3.5 ? tongue : hex)));
+// a RING (Ring = 1, a soft dot's card lying flat: a shock racing out along the ground): thin and bright at its front, a
+// faint wash behind it, broken a little round its way, a different break on every card
+float rr0 = length(d) * 2.0;
+float ringS = saturate(1.0 - abs(rr0 - 0.86) / 0.1);
+ringS = ringS * ringS * (0.72 + 0.28 * sin(atan2(d.y, d.x) * 9.0 + Seed * 40.0));
+float wash = saturate((rr0 - 0.25) / 0.61) * step(rr0, 0.86);
+ringS = saturate(ringS + wash * wash * 0.16);
+float s = Mode < 0.5 ? lerp(dotS, ringS, saturate(Ring)) : (Mode < 1.5 ? across * head : (Mode < 2.5 ? across * root : (Mode < 3.5 ? tongue : hex)));
 return pow(s, Softness);
 """
 
@@ -2268,6 +2275,358 @@ def warn_material():
     log("M_SOWarn")
 
 
+FX_HAZE_HLSL = """
+// The air bent by heat or by pressure (USOFxSubsystem, ESOFxKind::Haze; the owner's VFX rules, 2026-11-28: "dynamic
+// heat distortion around explosion center", "heat haze around automatic weapons", "plasma distortion effects").
+// Nothing of its own is drawn: what lies behind the card is moved a little, this way and that. A POOL (heat rising:
+// most at its middle) or, Ring = 1, a RING (a blast's pressure racing out: at its rim, pushed outward). Strength =
+// the instance's fourth number, Ring its first; Scale = how far, as a share of the picture.
+float2 p = (UV - 0.5) * 2.0;
+float r = length(p);
+float pool = saturate(1.0 - r);
+pool = pool * pool * (3.0 - 2.0 * pool);
+float rim = saturate(1.0 - abs(r - 0.78) / 0.2) * step(r, 1.0);
+float ring = saturate(Ring);
+float mask = lerp(pool, rim, ring);
+float2 q = UV * 7.0 + Seed * 23.0;
+float t = Time * 5.0;
+float2 n = float2(sin(q.y * 1.7 + t * 1.3) + 0.6 * sin(q.x * 3.1 - t * 0.9 + q.y * 1.3),
+                  cos(q.x * 1.9 + t * 1.1) + 0.6 * sin(q.y * 2.7 + t * 0.7 - q.x * 1.1));
+float2 dir = lerp(n * 0.5, normalize(p + 1e-4) * 1.6 + n * 0.25, ring);
+return dir * mask * Strength * Scale;
+"""
+
+
+def fx_haze():
+    """/Game/FX/M_SOFxHaze: a card that only refracts (2D offset): heat's shimmer and a blast's pressure. Used with
+    instanced meshes; an instance's custom data 0 = ring (0 / 1), 3 = strength."""
+    path = "/Game/FX/M_SOFxHaze"
+    ensure_dir("/Game/FX")
+    if eal.does_asset_exist(path):
+        mat = eal.load_asset(path)
+        mel.delete_all_material_expressions(mat)
+    else:
+        mat = tools.create_asset("M_SOFxHaze", "/Game/FX", unreal.Material, unreal.MaterialFactoryNew())
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("two_sided", True)
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+    mat.set_editor_property("refraction_method", unreal.RefractionMode.RM_2D_OFFSET)
+
+    def custom_data(index, default, x, y):
+        e = mel.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData, x, y)
+        e.set_editor_property("data_index", index)
+        e.set_editor_property("const_default_value", default)
+        return e
+
+    uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -900, 0)
+    time = mel.create_material_expression(mat, unreal.MaterialExpressionTime, -900, 120)
+    seed = _fx_stable_seed(mat, -900, 240)
+    ring = custom_data(0, 0.0, -900, 360)
+    strength = custom_data(3, 1.0, -900, 480)
+    scale = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -900, 600)
+    scale.set_editor_property("parameter_name", "Scale")
+    scale.set_editor_property("default_value", 0.014)
+    bend = mel.create_material_expression(mat, unreal.MaterialExpressionCustom, -450, 200)
+    bend.set_editor_property("code", FX_HAZE_HLSL)
+    bend.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    inputs = []
+    for name in ("UV", "Time", "Seed", "Ring", "Strength", "Scale"):
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", name)
+        inputs.append(ci)
+    bend.set_editor_property("inputs", inputs)
+    for src, name in ((uv, "UV"), (time, "Time"), (seed, "Seed"), (ring, "Ring"), (strength, "Strength"), (scale, "Scale")):
+        mel.connect_material_expressions(src, "", bend, name)
+    mel.connect_material_property(bend, "", unreal.MaterialProperty.MP_REFRACTION)
+    # (nothing of its own: a breath of opacity keeps it in the translucent pass)
+    black = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -200, -100)
+    black.set_editor_property("constant", unreal.LinearColor(0.0, 0.0, 0.0, 1.0))
+    mel.connect_material_property(black, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    faint = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -200, 40)
+    faint.set_editor_property("r", 0.004)
+    mel.connect_material_property(faint, "", unreal.MaterialProperty.MP_OPACITY)
+    mel.recompile_material(mat)
+    eal.save_loaded_asset(mat, only_if_is_dirty=False)
+    log("M_SOFxHaze")
+
+
+FX_CLOUD_HLSL = """
+// A CLOUD (USOFxSubsystem, ESOFxKind::Smoke; the owner's VFX rules, 2026-11-28: "large volumetric smoke clouds with
+// realistic expansion", "no effect should appear flat, empty, or use a single sprite"): smoke, dust, mist, and FIRE that
+// burns down into its own smoke. Its outline is a cloud's own, billowed and eaten into by four octaves of noise, a
+// different cloud on every card (Seed), turning inside itself as it grows (Age 0..1) and thinning by being eaten away
+// from its rim, never by fading evenly. Heat = the fire still in it: hottest deep in its swells, gone to soot as it
+// burns down. Soft where it meets the world (Fade, cm) and where it reaches the eye.
+// Returns (how much of it, how lit: its folds darker and its swells lighter, its temperature, its depth).
+float2 d = UV - 0.5;
+float rr = length(d) * 2.0;
+float an = Seed * 6.2831853;
+float cs = cos(an), sn = sin(an);
+float2 ru = float2(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+float2 pp = ru * 2.5 + Seed * 31.0 + float2(0.0, -Age * 0.9);
+pp += 0.3 * float2(sin(pp.y * 1.7 + Seed * 9.0), cos(pp.x * 1.5 - Seed * 5.0));
+float nsum = 0.0, amp = 0.5;
+for (int o = 0; o < 4; o++)
+{
+    float2 ip = floor(pp), fp = pp - floor(pp);
+    fp = fp * fp * (3.0 - 2.0 * fp);
+    float a0 = frac(sin(dot(ip, float2(127.1, 311.7))) * 43758.5453);
+    float b0 = frac(sin(dot(ip + float2(1.0, 0.0), float2(127.1, 311.7))) * 43758.5453);
+    float c0 = frac(sin(dot(ip + float2(0.0, 1.0), float2(127.1, 311.7))) * 43758.5453);
+    float d0 = frac(sin(dot(ip + float2(1.0, 1.0), float2(127.1, 311.7))) * 43758.5453);
+    nsum += amp * lerp(lerp(a0, b0, fp.x), lerp(c0, d0, fp.x), fp.y);
+    pp = pp * 2.07 + 11.3 + Age * 0.45;
+    amp *= 0.5;
+}
+float n = nsum - 0.47;
+float fall = saturate(1.0 - rr);
+float body = fall * 0.95 + n * (0.6 + 1.5 * rr) - Age * Age * 0.2;
+// (nothing of it reaches its card's edge: a cloud whose noise ran on to the rim showed the card's own corners)
+float puff = smoothstep(0.1, 0.38, body) * (1.0 - smoothstep(0.8, 1.0, rr));
+float fuel = saturate(0.2 + 0.95 * fall + n * 1.6);
+float temp = saturate(fuel * Heat * 1.7 - (1.0 - min(Heat, 1.0)) * 0.4) * step(0.001, Heat);
+float cover = max(puff * saturate(Intensity), saturate(temp * 2.5) * puff);
+cover *= saturate((SceneZ - PixelZ) / max(Fade, 0.05));
+cover *= saturate((PixelZ - 14.0) / 45.0);
+// (its thick middle lets less light through than its thin rim; and the sky lights its top, its underside is in its own
+// shade: the way up is the screen's own, whichever way the card is turned)
+float2 upUV = -float2(ddy(UV.x), ddy(UV.y));
+upUV = upUV / max(length(upUV), 1e-6);
+float top = dot(d, upUV) * 2.0;
+float shade = clamp((0.88 + n * 1.5) * (1.12 - 0.5 * saturate(body)) * (1.0 + 0.32 * top), 0.25, 1.6);
+return float4(cover, shade, temp, saturate(body));
+"""
+
+FX_CLOUD_FIRE_HLSL = """
+// What a temperature looks like (T 0..1): nothing, deep red, orange, yellow, white-hot: its OWN light, far brighter than
+// anything the sun lights. And a vapour's own light in its own colour (Glow).
+float3 red = float3(1.0, 0.07, 0.0) * 1.6;
+float3 orange = float3(1.0, 0.3, 0.03) * 9.0;
+float3 yellow = float3(1.0, 0.62, 0.17) * 24.0;
+float3 white = float3(1.0, 0.9, 0.62) * 46.0;
+float3 c = red * smoothstep(0.03, 0.2, T);
+c = lerp(c, orange, smoothstep(0.2, 0.45, T));
+c = lerp(c, yellow, smoothstep(0.45, 0.72, T));
+c = lerp(c, white, smoothstep(0.72, 1.0, T));
+return c * Fire + Color * Glow * Shade;
+"""
+
+FX_CLOUD_NORMAL_HLSL = """
+// A cloud is round: each card is lit as a ball would be (tangent space: x along U, y along V, z toward the eye), so the
+// sun and the blast's own light fall on one side of every puff.
+float2 d = (UV - 0.5) * 2.0;
+float r2 = saturate(dot(d, d));
+return normalize(float3(d * Round, 0.3 + sqrt(1.0 - r2)));
+"""
+
+FX_CHUNK_HLSL = """
+// A solid BIT (USOFxSubsystem, ESOFxKind::Chunk): a shard of debris, a chip, a clod, a splinter (Shape 0) or a spent
+// casing (Shape 1), cut out of the card and lit as the world is. A shard is six cuts round the card's middle, each at
+// its own distance and turn (Seed): no two alike; near a cut its face turns outward (a bevel), its top leans its own
+// way. Returns (its normal in tangent space, whether there is anything here).
+float2 d = UV - 0.5;
+float m = 1.0;
+float2 nb = float2(0.0, 0.0);
+for (int k = 0; k < 6; k++)
+{
+    float h1 = frac(sin((Seed * 37.0 + k) * 12.9898) * 43758.5453);
+    float h2 = frac(sin((Seed * 53.0 + k) * 78.233) * 12345.678);
+    float a = (k + (h1 - 0.5) * 0.75) * 1.0471976;
+    float2 nk = float2(cos(a), sin(a));
+    float mk = (0.26 + 0.2 * h2) - dot(d, nk);
+    if (mk < m)
+    {
+        m = mk;
+        nb = nk;
+    }
+}
+float bevel = saturate(1.0 - m / 0.08);
+float2 lean = float2(frac(Seed * 7.13) - 0.5, frac(Seed * 3.71) - 0.5) * 0.9;
+float3 ns = normalize(float3(lerp(lean, nb * 1.5, bevel), 1.0));
+float shard = step(0.0, m);
+// a casing: a short tube along U, round across it
+float across = d.y / 0.17;
+float tube = step(abs(across), 1.0) * step(abs(d.x), 0.46);
+float3 nc = normalize(float3(0.0, across, sqrt(saturate(1.0 - across * across)) + 0.05));
+float isCase = step(0.5, Shape);
+return float4(lerp(ns, nc, isCase), lerp(shard, tube, isCase));
+"""
+
+FX_CHUNK_TONE_HLSL = """
+// Its own tone: each shard a little lighter or darker, a grain across it; a casing dark at its open mouth and at the
+// groove before its rim.
+float2 d = UV - 0.5;
+float grain = frac(sin(dot(floor(UV * 9.0) + Seed * 17.0, float2(12.9898, 78.233))) * 43758.5453);
+float shard = 0.78 + 0.34 * frac(Seed * 5.37) + (grain - 0.5) * 0.16;
+float casing = 1.0 - 0.6 * step(d.x, -0.4) - 0.35 * step(0.36, d.x) * step(d.x, 0.4);
+return lerp(shard, casing, step(0.5, Shape));
+"""
+
+
+def _fx_stable_seed(mat, x, y):
+    """A card's own seed: the particle's (custom data 8, given at its birth and kept for its life), else the engine's
+    per-instance random (a card set that carries no seed: the weather's). The engine's belongs to the card's INDEX in
+    the draw list, which changes as the list is sorted and particles die: shapes taken from it jumped from puff to puff
+    several times a second (the owner, 2026-11-29: "like in 10-20 fps so it's slow and stuttering")."""
+    own = mel.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData, x - 220, y)
+    own.set_editor_property("data_index", 8)
+    own.set_editor_property("const_default_value", -1.0)
+    rnd = mel.create_material_expression(mat, unreal.MaterialExpressionPerInstanceRandom, x - 220, y + 90)
+    return _fx_custom(mat, "return Own >= 0.0 ? Own : Rnd;", unreal.CustomMaterialOutputType.CMOT_FLOAT1, [("Own", own), ("Rnd", rnd)], x, y)
+
+
+def _fx_material(name):
+    path = "/Game/FX/" + name
+    ensure_dir("/Game/FX")
+    if eal.does_asset_exist(path):
+        mat = eal.load_asset(path)
+        mel.delete_all_material_expressions(mat)
+    else:
+        mat = tools.create_asset(name, "/Game/FX", unreal.Material, unreal.MaterialFactoryNew())
+    mat.set_editor_property("two_sided", True)
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+    return mat
+
+
+def _fx_custom(mat, code, output, inputs, x, y):
+    """A Custom node with named inputs: inputs = [(name, expression or (expression, output pin)), ...]."""
+    node = mel.create_material_expression(mat, unreal.MaterialExpressionCustom, x, y)
+    node.set_editor_property("code", code)
+    node.set_editor_property("output_type", output)
+    pins = []
+    for name, _ in inputs:
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", name)
+        pins.append(ci)
+    node.set_editor_property("inputs", pins)
+    for name, src in inputs:
+        if isinstance(src, tuple):
+            mel.connect_material_expressions(src[0], src[1], node, name)
+        else:
+            mel.connect_material_expressions(src, "", node, name)
+    return node
+
+
+def _fx_channel(mat, source, which, x, y):
+    m = mel.create_material_expression(mat, unreal.MaterialExpressionComponentMask, x, y)
+    for ch in ("r", "g", "b", "a"):
+        m.set_editor_property(ch, ch in which)
+    mel.connect_material_expressions(source, "", m, "")
+    return m
+
+
+def _fx_data(mat, index, default, x, y):
+    e = mel.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData, x, y)
+    e.set_editor_property("data_index", index)
+    e.set_editor_property("const_default_value", default)
+    return e
+
+
+def _fx_scalar(mat, name, value, x, y):
+    e = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, x, y)
+    e.set_editor_property("parameter_name", name)
+    e.set_editor_property("default_value", value)
+    return e
+
+
+def _fx_rgb(mat, x, y):
+    r, g, b = (_fx_data(mat, k, 1.0, x, y + k * 110) for k in range(3))
+    rg = mel.create_material_expression(mat, unreal.MaterialExpressionAppendVector, x + 160, y + 20)
+    mel.connect_material_expressions(r, "", rg, "A")
+    mel.connect_material_expressions(g, "", rg, "B")
+    rgb = mel.create_material_expression(mat, unreal.MaterialExpressionAppendVector, x + 300, y + 60)
+    mel.connect_material_expressions(rg, "", rgb, "A")
+    mel.connect_material_expressions(b, "", rgb, "B")
+    return rgb
+
+
+def fx_cloud():
+    """/Game/FX/M_SOFxCloud: what USOFxSubsystem's clouds are drawn with (ESOFxKind::Smoke): LIT, so smoke and dust take
+    the sun, the sky and the effect's own lights (a blast's fire lights its smoke from inside; in a dark place smoke is
+    dark), each card round (its normal a ball's), its fire its own light. An instance's custom data: 0..2 its colour
+    (what it is made of: soot, dust, mist), 3 how much of it, 4 its own light in that colour, 5 the fire in it now,
+    6 its age 0..1, 7 how far from a surface it is whole (cm). Fire = the fire's brightness, Round = how round it is lit."""
+    mat = _fx_material("M_SOFxCloud")
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_DIRECTIONAL)
+    mat.set_editor_property("translucency_directional_lighting_intensity", 2.0)   # (the side the light is on, told from the other)
+    rgb = _fx_rgb(mat, -1500, -400)
+    amount = _fx_data(mat, 3, 1.0, -1500, -40)
+    glow = _fx_data(mat, 4, 0.0, -1500, 70)
+    heat = _fx_data(mat, 5, 0.0, -1500, 180)
+    age = _fx_data(mat, 6, 0.0, -1500, 290)
+    fade = _fx_data(mat, 7, 20.0, -1500, 400)
+    uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -1500, 520)
+    seed = _fx_stable_seed(mat, -1500, 620)
+    scene = mel.create_material_expression(mat, unreal.MaterialExpressionSceneDepth, -1500, 720)
+    pixel = mel.create_material_expression(mat, unreal.MaterialExpressionPixelDepth, -1500, 840)
+    cloud = _fx_custom(mat, FX_CLOUD_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
+        [("UV", uv), ("Seed", seed), ("Age", age), ("Heat", heat), ("Intensity", amount), ("Fade", fade), ("SceneZ", scene), ("PixelZ", pixel)], -1000, 300)
+    cover = _fx_channel(mat, cloud, "r", -700, 240)
+    shade = _fx_channel(mat, cloud, "g", -700, 340)
+    temp = _fx_channel(mat, cloud, "b", -700, 440)
+    base = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -420, -200)
+    mel.connect_material_expressions(rgb, "", base, "A")
+    mel.connect_material_expressions(shade, "", base, "B")
+    fire = _fx_custom(mat, FX_CLOUD_FIRE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        [("T", temp), ("Fire", _fx_scalar(mat, "Fire", 1.0, -700, 560)), ("Color", rgb), ("Glow", glow), ("Shade", shade)], -420, 0)
+    normal = _fx_custom(mat, FX_CLOUD_NORMAL_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        [("UV", uv), ("Round", _fx_scalar(mat, "Round", 1.1, -700, 680))], -420, 620)
+    rough = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -200, 420)
+    rough.set_editor_property("r", 1.0)
+    spec = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -200, 500)
+    spec.set_editor_property("r", 0.0)
+    mel.connect_material_property(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(fire, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(cover, "", unreal.MaterialProperty.MP_OPACITY)
+    mel.connect_material_property(normal, "", unreal.MaterialProperty.MP_NORMAL)
+    mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    mel.recompile_material(mat)
+    eal.save_loaded_asset(mat, only_if_is_dirty=False)
+    log("M_SOFxCloud")
+
+
+def fx_chunk():
+    """/Game/FX/M_SOFxChunk: a solid bit (ESOFxKind::Chunk): debris, a chip, a clod, a splinter, a spent casing, cut out
+    of its card (masked) and lit and shadowed as the world is. An instance's custom data: 0..2 its colour, 4 its own
+    glow (a fragment still hot), 5 metal (0 / 1: brass and steel glint), 6 its shape (0 a shard, 1 a casing)."""
+    mat = _fx_material("M_SOFxChunk")
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+    rgb = _fx_rgb(mat, -1500, -400)
+    glow = _fx_data(mat, 4, 0.0, -1500, 70)
+    metal = _fx_data(mat, 5, 0.0, -1500, 180)
+    shape_id = _fx_data(mat, 6, 0.0, -1500, 290)
+    uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -1500, 520)
+    seed = _fx_stable_seed(mat, -1500, 620)
+    bit = _fx_custom(mat, FX_CHUNK_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, [("UV", uv), ("Seed", seed), ("Shape", shape_id)], -1000, 300)
+    tone = _fx_custom(mat, FX_CHUNK_TONE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT1, [("UV", uv), ("Seed", seed), ("Shape", shape_id)], -1000, 560)
+    normal = _fx_channel(mat, bit, "rgb", -700, 240)
+    mask = _fx_channel(mat, bit, "a", -700, 360)
+    base = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -420, -200)
+    mel.connect_material_expressions(rgb, "", base, "A")
+    mel.connect_material_expressions(tone, "", base, "B")
+    hot = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -420, -40)
+    mel.connect_material_expressions(rgb, "", hot, "A")
+    mel.connect_material_expressions(glow, "", hot, "B")
+    rough = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, -420, 480)
+    rough.set_editor_property("const_a", 0.88)
+    rough.set_editor_property("const_b", 0.3)
+    mel.connect_material_expressions(metal, "", rough, "Alpha")
+    mel.connect_material_property(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(hot, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(mask, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+    mel.connect_material_property(normal, "", unreal.MaterialProperty.MP_NORMAL)
+    mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(metal, "", unreal.MaterialProperty.MP_METALLIC)
+    mel.recompile_material(mat)
+    eal.save_loaded_asset(mat, only_if_is_dirty=False)
+    log("M_SOFxChunk")
+
+
 def fx_master():
     """Unlit effect material: colour + intensity from per-instance custom data (0..3), shape from UVs (Mode param:
     0 soft dot, 1 streak bright at the head (U=1), 2 streak bright at the root). Additive by default; instances
@@ -2309,13 +2668,14 @@ def fx_master():
     shape.set_editor_property("code", FX_SHAPE_HLSL)
     shape.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT1)
     inputs = []
-    for name in ("UV", "Mode", "Softness", "Seed"):
+    for name in ("UV", "Mode", "Softness", "Seed", "Ring"):
         ci = unreal.CustomInput()
         ci.set_editor_property("input_name", name)
         inputs.append(ci)
     shape.set_editor_property("inputs", inputs)
     mel.connect_material_expressions(uv, "", shape, "UV")
-    seed = mel.create_material_expression(mat, unreal.MaterialExpressionPerInstanceRandom, -900, 580)
+    mel.connect_material_expressions(custom_data(5, 0.0, -900, 660), "", shape, "Ring")   # (a card's sixth number: 1 = a ring)
+    seed = _fx_stable_seed(mat, -900, 580)
     mel.connect_material_expressions(seed, "", shape, "Seed")
     mel.connect_material_expressions(scalar("Mode", 0.0, -900, 420), "", shape, "Mode")
     mel.connect_material_expressions(scalar("Softness", 1.0, -900, 500), "", shape, "Softness")
@@ -4203,11 +4563,19 @@ def main():
         player_textures()
     if want("fx"):
         fx_master()
+        fx_haze()
+        fx_cloud()
+        fx_chunk()
         decal_material()
         warn_material()
         fx_meshes()
     elif want("warn"):
         warn_material()
+    if "haze" in only:
+        fx_haze()
+    if "fxcloud" in only:                # (the cloud and the solid bit alone, while their numbers are tuned)
+        fx_cloud()
+        fx_chunk()
     if want("audio"):
         audio()
     if want("ui"):

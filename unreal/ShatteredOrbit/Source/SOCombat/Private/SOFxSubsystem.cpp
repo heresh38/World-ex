@@ -18,9 +18,15 @@
 namespace
 {
 	const TCHAR* CardMeshes[] = { TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/SM_FX_Streak.SM_FX_Streak"),
-		TEXT("/Game/FX/SM_FX_Star.SM_FX_Star"), TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad") };
+		TEXT("/Game/FX/SM_FX_Star.SM_FX_Star"), TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"),
+		TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad") };
 	const TCHAR* CardMaterials[] = { TEXT("/Game/FX/MI_FxGlow.MI_FxGlow"), TEXT("/Game/FX/MI_FxStreak.MI_FxStreak"),
-		TEXT("/Game/FX/MI_FxFlash.MI_FxFlash"), TEXT("/Game/FX/MI_FxSmoke.MI_FxSmoke"), TEXT("/Game/FX/MI_FxCell.MI_FxCell") };
+		TEXT("/Game/FX/MI_FxFlash.MI_FxFlash"), TEXT("/Game/FX/M_SOFxCloud.M_SOFxCloud"), TEXT("/Game/FX/MI_FxCell.MI_FxCell"),
+		TEXT("/Game/FX/M_SOFxHaze.M_SOFxHaze"), TEXT("/Game/FX/M_SOFxChunk.M_SOFxChunk") };
+	// what every card carries to its material: its colour (0..2), how much of it (3), its own light (4), then by its
+	// kind: a cloud's fire now (5), its age (6) and how far from a surface it is whole (7); a chunk's metal (5), shape (6);
+	// and its own SEED (8): the shape it keeps for its life
+	const int32 CardFloats = 9;
 	const FLinearColor Brass(0.85f, 0.62f, 0.25f);
 	const FLinearColor Dust(0.46f, 0.43f, 0.39f);
 	const FLinearColor Earth(0.36f, 0.27f, 0.18f);
@@ -52,6 +58,23 @@ void USOFxSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
+void USOFxSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	// Everything an effect is drawn with is MADE as the world begins, behind the arrival screen: the cards with their
+	// materials, and one mark on the ground, hidden. Made at the first shot or the first blast instead, the engine had
+	// not yet built what it draws them with and drew its own stand-in for a few frames: the first blast of a session
+	// laid a dark square on the ground the size of its scorch (seen in the explosives' pictures, 2026-11-28).
+	if (EnsureHost())
+	{
+		AddDecal(FVector(0.0f, 0.0f, -200000.0f), FVector::UpVector);
+		if (Decals.Num() > 0 && Decals[0].IsValid())
+		{
+			Decals[0]->SetVisibility(false);
+		}
+	}
+}
+
 bool USOFxSubsystem::EnsureHost()
 {
 	if (Host.IsValid())
@@ -80,7 +103,7 @@ bool USOFxSubsystem::EnsureHost()
 		ISM->SetupAttachment(Root);
 		ISM->SetStaticMesh(Cast<UStaticMesh>(FSoftObjectPath(CardMeshes[k]).TryLoad()));
 		ISM->SetMaterial(0, Cast<UMaterialInterface>(FSoftObjectPath(CardMaterials[k]).TryLoad()));
-		ISM->NumCustomDataFloats = 4;
+		ISM->NumCustomDataFloats = CardFloats;
 		ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		ISM->SetCastShadow(false);
 		ISM->bAffectDistanceFieldLighting = false;
@@ -152,8 +175,132 @@ float USOFxSubsystem::LowestParticleZ() const
 	return Z;
 }
 
+float USOFxSubsystem::Density = 1.0f;
+
+int32 USOFxSubsystem::GetNumHazes() const
+{
+	int32 Num = 0;
+	for (const FSOFxParticle& P : Particles)
+	{
+		Num += P.Kind == ESOFxKind::Haze ? 1 : 0;
+	}
+	return Num;
+}
+
+int32 USOFxSubsystem::GetNumOfKind(ESOFxKind Kind, bool bAliveOnly) const
+{
+	int32 Num = 0;
+	for (const FSOFxParticle& P : Particles)
+	{
+		Num += P.Kind == Kind && (!bAliveOnly || P.Delay <= 0.0f) ? 1 : 0;
+	}
+	return Num;
+}
+
+int32 USOFxSubsystem::GetNumBurning() const
+{
+	int32 Num = 0;
+	for (const FSOFxParticle& P : Particles)
+	{
+		Num += P.Kind == ESOFxKind::Smoke && P.Delay <= 0.0f && P.Heat > 0.0f && P.Age < P.Life * P.HeatShare ? 1 : 0;
+	}
+	return Num;
+}
+
+int32 USOFxSubsystem::GetNumLying() const
+{
+	int32 Num = 0;
+	for (const FSOFxParticle& P : Particles)
+	{
+		Num += P.Kind == ESOFxKind::Chunk && P.bFlat ? 1 : 0;
+	}
+	return Num;
+}
+
+int32 USOFxSubsystem::GetNumLights() const
+{
+	int32 Num = 0;
+	for (const FLightFlash& L : Lights)
+	{
+		Num += L.Life > 0.0f ? 1 : 0;
+	}
+	return Num;
+}
+
+FVector USOFxSubsystem::GetCentreOfKind(ESOFxKind Kind) const
+{
+	FVector Sum = FVector::ZeroVector;
+	int32 Num = 0;
+	for (const FSOFxParticle& P : Particles)
+	{
+		if (P.Kind == Kind && P.Delay <= 0.0f)
+		{
+			Sum += P.Position;
+			++Num;
+		}
+	}
+	return Num > 0 ? Sum / Num : FVector::ZeroVector;
+}
+
 void USOFxSubsystem::Spawn(const FSOFxParticle& Particle)
 {
+	Add(Particle);
+	// LAYERS (the owner's VFX rules, 2026-11-28: "increase particle density by 300 %", "layered particles with different
+	// sizes, speeds, and lifetimes", "micro particles", "color variation within realistic ranges", "randomized rotation,
+	// scale, velocity, and lifespan", "no particle effect should consist of a single emitter"). Loose matter, a spark, an
+	// ember, a drop, a crumb, a puff, is never thrown as one size at one speed: every one brings its smaller and quicker,
+	// its bigger and slower with it, each on its own way and its own time. One THING (a flash's core, a ring, a tracer, a
+	// bolt, a casing, a cell, what lies on a surface) is drawn once.
+	if (Layering <= 0 || Density <= 0.0f || Particle.bSolo || Particle.bHold || Particle.bFlat || Particle.bWhole || Particle.Length > 0.0f || Particle.Bounce > 0.0f
+		|| Particle.Kind == ESOFxKind::Star || Particle.Kind == ESOFxKind::Cell || Particle.Kind == ESOFxKind::Haze)
+	{
+		return;
+	}
+	const bool bSmoke = Particle.Kind == ESOFxKind::Smoke;
+	const float Speed = static_cast<float>(Particle.Velocity.Size());
+	if (Speed < (bSmoke ? 18.0f : 45.0f))
+	{
+		return;                                                  // (it stands where it is: a glow, a body of fire, not thrown matter)
+	}
+	// (smoke brings two with it, thinner, so a cloud is not three times as dark; everything else three)
+	const float Want = (bSmoke ? 2.0f : 3.0f) * Density;
+	const int32 Extra = FMath::FloorToInt(Want) + (Random.FRand() < FMath::Frac(Want) ? 1 : 0);
+	const FVector Dir = Particle.Velocity / Speed;
+	for (int32 i = 0; i < Extra; ++i)
+	{
+		FSOFxParticle L = Particle;
+		L.bSolo = true;
+		L.Seed = -1.0f;
+		// the layers by size: a micro one, a small one, one a little bigger than what was thrown
+		const float Scale = i == 0 ? Random.FRandRange(0.3f, 0.55f) : (i == 1 ? Random.FRandRange(0.55f, 0.9f) : Random.FRandRange(1.05f, 1.45f));
+		L.Size0 *= Scale;
+		L.Size1 *= Scale * Random.FRandRange(0.85f, 1.2f);
+		L.Streak *= Scale;
+		L.SpinRate *= Random.FRandRange(0.6f, 1.5f) * (Random.FRand() < 0.5f ? -1.0f : 1.0f);
+		// the small fly faster and die sooner, the big slower and later
+		L.Velocity = Random.VRandCone(Dir, FMath::DegreesToRadians(bSmoke ? 22.0f : 13.0f)) * Speed * Random.FRandRange(0.55f, 1.3f) * FMath::Lerp(1.25f, 0.8f, FMath::Clamp(Scale - 0.3f, 0.0f, 1.0f));
+		L.Life *= Random.FRandRange(0.6f, 1.25f) * FMath::Lerp(0.75f, 1.2f, FMath::Clamp(Scale - 0.3f, 0.0f, 1.0f));
+		L.Delay += Random.FRandRange(0.0f, 0.035f);
+		L.Position += Random.VRand() * FMath::Max(Particle.Size0, 1.0f) * 0.45f;
+		L.Spin = Random.FRandRange(0.0f, 360.0f);
+		L.Intensity0 *= bSmoke ? Random.FRandRange(0.45f, 0.75f) : Random.FRandRange(0.6f, 1.15f);
+		L.Intensity1 *= bSmoke ? 0.7f : 1.0f;
+		L.Drag *= Random.FRandRange(0.8f, 1.3f);
+		// its colour within the matter's own range: a little warmer or cooler, lighter or darker
+		const float Shade = Random.FRandRange(0.82f, 1.12f), Warm = Random.FRandRange(-0.07f, 0.07f);
+		L.Color = FLinearColor(FMath::Clamp(L.Color.R * Shade * (1.0f + Warm), 0.0f, 4.0f), FMath::Clamp(L.Color.G * Shade, 0.0f, 4.0f),
+			FMath::Clamp(L.Color.B * Shade * (1.0f - Warm), 0.0f, 4.0f), L.Color.A);
+		Add(L);
+	}
+}
+
+void USOFxSubsystem::Add(const FSOFxParticle& In)
+{
+	FSOFxParticle Particle = In;
+	if (Particle.Seed < 0.0f)
+	{
+		Particle.Seed = Random.FRand();                           // (its shape, kept for its life: never the card's place in the list)
+	}
 	if (Particles.Num() >= MaxParticles)
 	{
 		// full: one of the furthest through its life gives way (of eight slots from a cursor that walks the pool: the
@@ -369,20 +516,72 @@ void USOFxSubsystem::MuzzleFlash(const FVector& Muzzle, const FVector& Dir, floa
 		{ 1.1f, 1.6f, 1.6f, 2.5f, 1.4f, 6.0f, true },    // Launcher: a back-blast of smoke
 	};
 	const FProfile& P = Profiles[FMath::Clamp(static_cast<int32>(Style), 0, 5)];
+	const FSOFxLayers Layers(this);
 	// Tongues of flame: the card is five thin blades about the bore (the shader shapes each to a point and tears
-	// it), a different length and turn every shot, gone in three frames.
+	// it), a different length and turn every shot, gone in three frames. In LAYERS (the owner's VFX rules, 2026-11-28:
+	// "larger muzzle flashes with multiple flash layers"): the long outer blades in the gun's colour, a shorter
+	// white-hot set inside them turned another way, a bloom of the flash's light on the air round the muzzle.
 	FSOFxParticle Star;
 	Star.Kind = ESOFxKind::Star;
 	Star.Position = Muzzle;
 	Star.Axis = D;
 	Star.Life = Random.FRandRange(0.035f, 0.055f);
-	Star.Length = Random.FRandRange(20.0f, 34.0f) * Scale * P.Length;
-	Star.Size0 = Star.Size1 = Random.FRandRange(9.0f, 14.0f) * Scale * P.Width;
+	Star.Length = Random.FRandRange(24.0f, 40.0f) * Scale * P.Length;
+	Star.Size0 = Star.Size1 = Random.FRandRange(10.0f, 16.0f) * Scale * P.Width;
 	Star.Intensity0 = 13.0f;                  // (more than this burns every colour to white)
 	Star.Intensity1 = 0.0f;
 	Star.Color = Color;
 	Star.Spin = Random.FRandRange(0.0f, 360.0f);
 	Spawn(Star);
+	FSOFxParticle Inner = Star;
+	Inner.Life = Star.Life * 0.7f;
+	Inner.Length = Star.Length * Random.FRandRange(0.4f, 0.55f);
+	Inner.Size0 = Inner.Size1 = Star.Size0 * 0.6f;
+	Inner.Intensity0 = 9.0f;
+	Inner.Color = FMath::Lerp(Color, FLinearColor::White, 0.6f);
+	Inner.Spin = Star.Spin + Random.FRandRange(25.0f, 50.0f);
+	Spawn(Inner);
+	// the BODY of the flash: burning gas, seen from any side (five thin blades alone were lines from beside the gun): a
+	// ball of it at the muzzle and a jet of it drawn out along the bore, white-hot, burnt out in three frames, the grey
+	// of it left to thin on the air
+	{
+		FSOFxParticle Ball;
+		Ball.Kind = ESOFxKind::Smoke;
+		Ball.Position = Muzzle + D * 6.0f * Scale;
+		Ball.Velocity = D * 160.0f * Scale;
+		Ball.Drag = 9.0f;
+		Ball.Life = Random.FRandRange(0.1f, 0.15f);
+		Ball.Size0 = 9.0f * Scale * P.Core;
+		Ball.Size1 = 24.0f * Scale * P.Core;
+		Ball.Intensity0 = bOwnEyes ? 0.14f : 0.24f;              // (what is left of it is thin, pale gun smoke: a dark ball hung off the muzzle through a burst)
+		Ball.Intensity1 = 0.0f;
+		Ball.Heat = 1.2f;
+		Ball.HeatShare = 0.45f;
+		Ball.Color = FLinearColor(0.62f, 0.62f, 0.64f);
+		Ball.Spin = Random.FRandRange(0.0f, 360.0f);
+		Ball.bSolo = true;
+		Spawn(Ball);
+		FSOFxParticle Jet = Ball;
+		Jet.Axis = D;
+		Jet.Length = Random.FRandRange(26.0f, 38.0f) * Scale * P.Length;
+		Jet.Position = Muzzle + D * Jet.Length * 0.45f;
+		Jet.Size0 = 9.0f * Scale * P.Width;
+		Jet.Size1 = 15.0f * Scale * P.Width;
+		Jet.Life = Random.FRandRange(0.07f, 0.1f);
+		Jet.Heat = 1.1f;
+		Jet.HeatShare = 0.7f;
+		Spawn(Jet);
+	}
+	FSOFxParticle Bloom;
+	Bloom.Kind = ESOFxKind::Glow;
+	Bloom.Position = Muzzle + D * 8.0f * Scale;
+	Bloom.Life = 0.06f;
+	Bloom.Size0 = 34.0f * Scale * P.Core;
+	Bloom.Size1 = 52.0f * Scale * P.Core;
+	Bloom.Intensity0 = bOwnEyes ? 1.6f : 2.6f;
+	Bloom.Color = Color;
+	Bloom.bSolo = true;
+	Spawn(Bloom);
 
 	FSOFxParticle Core;
 	Core.Kind = ESOFxKind::Glow;
@@ -405,13 +604,13 @@ void USOFxSubsystem::MuzzleFlash(const FVector& Muzzle, const FVector& Dir, floa
 		Wisp.Life = Random.FRandRange(0.5f, 0.8f) * FMath::Sqrt(P.Smoke);
 		Wisp.Size0 = 6.0f * Scale;
 		Wisp.Size1 = 34.0f * Scale * FMath::Sqrt(P.Smoke);
-		Wisp.Intensity0 = 0.22f;
-		Wisp.Color = FLinearColor(0.55f, 0.55f, 0.56f);
+		Wisp.Intensity0 = 0.2f;
+		Wisp.Color = FLinearColor(0.7f, 0.7f, 0.72f);
 		Wisp.Spin = Random.FRandRange(0.0f, 360.0f);
 		Spawn(Wisp);
 	}
-	// burning powder: sparks thrown out along the bore, falling
-	for (int32 i = 0; i < FMath::RoundToInt(P.Sparks); ++i)
+	// burning powder: sparks thrown out along the bore, falling (every gun a few: a rifle's none was a clean flash and nothing)
+	for (int32 i = 0; i < FMath::RoundToInt(P.Sparks) + 1; ++i)
 	{
 		FSOFxParticle S;
 		S.Kind = ESOFxKind::Streak;
@@ -422,23 +621,29 @@ void USOFxSubsystem::MuzzleFlash(const FVector& Muzzle, const FVector& Dir, floa
 		S.Life = Random.FRandRange(0.08f, 0.22f);
 		S.Size0 = S.Size1 = 1.1f * Scale;
 		S.Intensity0 = 22.0f;
-		S.Color = Spark;
+		S.Color = FMath::Lerp(Spark, FLinearColor::White, 0.35f);
+		S.Cool = 1.0f;
+		S.Streak = 0.45f;                                         // (specks of powder, not rays)
+		S.bSolo = Style != EFlash::Shotgun;                       // (a shotgun's burst of burning powder is its own look)
 		Spawn(S);
 	}
 	if (P.bRing)
 	{
-		// the pressure of the shot: a faint ring of vapour across the bore, gone as it opens
+		// the pressure of the shot: the air bent in a ring across the bore, gone as it opens (a card of vapour there was a
+		// pale smear seen edge on from beside the gun)
 		FSOFxParticle Ring;
-		Ring.Kind = ESOFxKind::Smoke;
+		Ring.Kind = ESOFxKind::Haze;
 		Ring.Position = Muzzle + D * 10.0f * Scale;
 		Ring.Axis = D;
 		Ring.bFlat = true;
-		Ring.Life = 0.07f;
-		Ring.Size0 = 10.0f * Scale;
-		Ring.Size1 = 75.0f * Scale * P.Width;
-		Ring.Intensity0 = 0.5f;
-		Ring.Color = FLinearColor(0.8f, 0.8f, 0.82f);
-		Spawn(Ring);
+		Ring.Life = 0.09f;
+		Ring.Size0 = 12.0f * Scale;
+		Ring.Size1 = 80.0f * Scale * P.Width;
+		Ring.Intensity0 = bOwnEyes ? 0.35f : 0.7f;
+		Ring.Intensity1 = 0.0f;
+		Ring.Color = FLinearColor(1.0f, 0.0f, 0.0f);           // (its red: a ring)
+		Ring.Wind = 0.0f;
+		Add(Ring);
 	}
 	// The flash lights the surroundings; for the gun in your own hands it sits well ahead of the muzzle and gentler,
 	// so the gun itself does not flare white on every shot.
@@ -453,36 +658,23 @@ void USOFxSubsystem::Casing(const FVector& Port, const FVector& Out, const FVect
 	// the brass: a small bright bit that tumbles out to the right and up, arcs over, lands and skitters to rest
 	const FVector V = Out * Random.FRandRange(240.0f, 420.0f) + Up * Random.FRandRange(170.0f, 320.0f) + Random.VRand() * 40.0f + Carry;
 	FSOFxParticle B;
-	B.Kind = ESOFxKind::Smoke;
+	B.Kind = ESOFxKind::Chunk;
+	B.Shape = 1;
+	B.Metal = 1.0f;
 	B.Position = Port;
 	B.Velocity = V;
 	B.Gravity = 980.0f;
 	B.Drag = 0.25f;
-	B.Life = Random.FRandRange(1.4f, 2.0f);
-	B.Size0 = B.Size1 = 1.3f * Size;
+	B.Life = Random.FRandRange(3.0f, 4.5f);                          // (it lies where it fell a while)
+	B.Size0 = B.Size1 = 4.3f * Size;                                // (a rifle's case is 4 cm long)
 	B.Intensity0 = B.Intensity1 = 1.0f;
 	B.Color = Brass;
 	B.Spin = Random.FRandRange(0.0f, 360.0f);
+	B.SpinRate = Random.FRandRange(500.0f, 1100.0f) * (Random.FRand() < 0.5f ? -1.0f : 1.0f);
 	B.FloorZ = FloorZ;
 	B.Bounce = 0.35f;
+	B.bSolo = true;
 	Spawn(B);
-	// the case itself: a short brass bar (a rifle's is 4 cm long), turned any way, flying with the dot
-	FSOFxParticle Case;
-	Case.Kind = ESOFxKind::Streak;
-	Case.Position = Port;
-	Case.Velocity = V;
-	Case.Gravity = 980.0f;
-	Case.Drag = 0.25f;
-	Case.Axis = Random.VRand();
-	Case.Length = 3.8f * Size;
-	Case.bWhole = true;
-	Case.Life = B.Life;
-	Case.Size0 = Case.Size1 = 1.1f * Size;
-	Case.Intensity0 = Case.Intensity1 = 2.6f;
-	Case.Color = Brass;
-	Case.FloorZ = FloorZ;
-	Case.Bounce = 0.35f;
-	Spawn(Case);
 	// its glint: a point of light that flies with it for its first hand's breadths
 	FSOFxParticle G;
 	G.Kind = ESOFxKind::Glow;
@@ -597,6 +789,28 @@ void USOFxSubsystem::PlasmaBolt(const FVector& From, const FVector& To, float Sp
 		Wake.Color = Color;
 		Spawn(Wake);
 	}
+	// what it SHEDS as it flies ("particle discharge effects", "ionized trails"): motes of it falling away from its
+	// path, one here and there, each going out on its own
+	const int32 Shed = FMath::Clamp(FMath::RoundToInt(Distance / 240.0f), 0, 8);
+	for (int32 i = 0; i < Shed; ++i)
+	{
+		const float Along = Distance * (i + Random.FRandRange(0.15f, 0.85f)) / Shed;
+		FSOFxParticle M;
+		M.Kind = ESOFxKind::Glow;
+		M.Delay = Along / Rel;
+		M.Position = From + Axis * Along + Carry * M.Delay + Random.VRand() * 3.0f * Size;
+		M.Velocity = Random.VRand() * 24.0f + Axis * Random.FRandRange(20.0f, 90.0f) + Carry;
+		M.Gravity = 130.0f;
+		M.Drag = 1.6f;
+		M.Life = Random.FRandRange(0.28f, 0.6f);
+		M.Size0 = Random.FRandRange(1.1f, 2.0f) * Size;
+		M.Size1 = M.Size0 * 0.3f;
+		M.Intensity0 = Random.FRandRange(8.0f, 14.0f);
+		M.Intensity1 = 0.0f;
+		M.Color = FMath::Lerp(Color, FLinearColor::White, Random.FRandRange(0.0f, 0.35f));
+		M.bSolo = true;
+		Add(M);
+	}
 }
 
 void USOFxSubsystem::ReloadVent(const FVector& At, const FVector& Out, const FLinearColor& Color, float Duration, float Strength, const FVector& Carry, bool bOwnEyes,
@@ -640,6 +854,7 @@ void USOFxSubsystem::ReloadVent(const FVector& At, const FVector& Out, const FLi
 			Haze.Size1 = Random.FRandRange(22.0f, 34.0f) * S;
 			Haze.Intensity0 = 0.35f;
 			Haze.Color = Color * 0.45f;
+			Haze.Glow = 1.0f;
 			Haze.Spin = Random.FRandRange(0.0f, 360.0f);
 			Put(Haze);
 		}
@@ -746,6 +961,7 @@ void USOFxSubsystem::ReloadCellPop(const FVector& At, const FLinearColor& Color,
 		Puff.Size1 = Random.FRandRange(10.0f, 15.0f) * S;
 		Puff.Intensity0 = 0.4f;
 		Puff.Color = FMath::Lerp(Color, FLinearColor::White, 0.5f) * 0.6f;
+		Puff.Glow = 0.6f;
 		Puff.Spin = Random.FRandRange(0.0f, 360.0f);
 		Put(Puff);
 	}
@@ -790,6 +1006,7 @@ void USOFxSubsystem::ReloadCharge(const FVector& At, const FLinearColor& Color, 
 
 void USOFxSubsystem::PlasmaImpact(const FVector& Point, const FVector& Normal, const FLinearColor& Color, float Size, float Delay, bool bFlesh)
 {
+	const FSOFxLayers Layers(this);
 	const FVector N = Normal.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 	const float R = (bFlesh ? 18.0f : 28.0f) * Size;
 	// the flare as it bursts
@@ -861,8 +1078,52 @@ void USOFxSubsystem::PlasmaImpact(const FVector& Point, const FVector& Normal, c
 		Mist.Size1 = R * Random.FRandRange(0.9f, 1.3f);
 		Mist.Intensity0 = 0.3f;
 		Mist.Color = Color * 0.5f;
+		Mist.Glow = 1.0f;
 		Mist.Spin = Random.FRandRange(0.0f, 360.0f);
 		Spawn(Mist);
+	}
+	// SECONDARY events ("secondary particle events on impact"): what it left in the surface discharging a moment after:
+	// a crackle or two near where it landed, arcs crawling out along the surface, a spit of motes; the air bent as it burst
+	Shimmer(Point + N * R * 0.3f, R * 2.4f, 0.22f, 0.8f, Delay);
+	if (Size >= 0.75f)
+	{
+		Arcs(Point + N * 2.0f, N, R * 1.1f, Size >= 1.5f ? 4 : 2, Color, Delay, 88.0f, 0.85f);
+		const int32 Crackles = Size >= 1.5f ? 3 : (Random.FRand() < 0.6f ? 2 : 1);
+		for (int32 i = 0; i < Crackles; ++i)
+		{
+			const float When = Delay + Random.FRandRange(0.08f, 0.34f);
+			const FVector At = Point + N * 2.0f + FQuat(N, Random.FRandRange(0.0f, UE_TWO_PI)).RotateVector(Side) * R * Random.FRandRange(0.35f, 1.2f);
+			FSOFxParticle Pop;
+			Pop.Kind = ESOFxKind::Glow;
+			Pop.Position = At;
+			Pop.Delay = When;
+			Pop.Life = 0.08f;
+			Pop.Size0 = R * 0.22f;
+			Pop.Size1 = R * 0.5f;
+			Pop.Intensity0 = 14.0f;
+			Pop.Intensity1 = 0.0f;
+			Pop.Color = FMath::Lerp(Color, FLinearColor::White, 0.5f);
+			Pop.bSolo = true;
+			Add(Pop);
+			Arcs(At, N, R * 0.7f, 2, Color, When, 88.0f, 0.85f);
+			for (int32 k = 0; k < 3; ++k)
+			{
+				FSOFxParticle Spit;
+				Spit.Kind = ESOFxKind::Glow;
+				Spit.Position = At;
+				Spit.Velocity = N * Random.FRandRange(50.0f, 140.0f) + Random.VRand() * 60.0f;
+				Spit.Gravity = 320.0f;
+				Spit.Drag = 2.0f;
+				Spit.Delay = When;
+				Spit.Life = Random.FRandRange(0.2f, 0.42f);
+				Spit.Size0 = 1.7f * Size;
+				Spit.Size1 = 0.5f * Size;
+				Spit.Intensity0 = 14.0f;
+				Spit.Intensity1 = 0.0f;
+				Spit.Color = Color;
+				Spawn(Spit);
+			}
+		}
 	}
 	// what it struck glows where it landed, and cools
 	FSOFxParticle Scorch;
@@ -974,6 +1235,7 @@ void USOFxSubsystem::SlugRound(const FVector& From, const FVector& To, float Spe
 
 void USOFxSubsystem::SlugImpact(const FVector& Point, const FVector& Normal, float Size, float Delay, bool bFlesh, float Splash)
 {
+	const FSOFxLayers Layers(this);
 	const FVector N = Normal.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 	const float R = 24.0f * Size;
 	// the shell ruptures: a sharp thermal flash (short and hard: a crack, not a bloom)
@@ -1160,13 +1422,17 @@ void USOFxSubsystem::PlasmaFlash(const FVector& Muzzle, const FVector& Dir, floa
 		Mote.Color = Color;
 		Spawn(Mote);
 	}
+	// its discharge (the owner's VFX rules, 2026-11-28: "electrical arcs", "plasma distortion effects"): an arc or two
+	// leaping off the muzzle and gone, the air round it bent for an instant
+	Arcs(Muzzle + D * 3.0f * Scale, D, 15.0f * Scale, bOwnEyes ? 1 : 2, Color, 0.0f, 75.0f);
+	Shimmer(Muzzle + D * 8.0f * Scale, 26.0f * Scale, 0.12f, bOwnEyes ? 0.3f : 0.7f);
 	// (its light at the muzzle; seen from its own player's eyes half a metre on and dimmer, off the arms: thrown 1.2 m on
 	// it lit whatever stood in front like a second flash out there, the owner's "2 particle effects")
 	FlashLight(Muzzle + D * (bOwnEyes ? 50.0f : 10.0f) - FVector(0.0f, 0.0f, bOwnEyes ? 10.0f : 0.0f), 240.0f * Scale * (bOwnEyes ? 0.25f : 1.0f),
 		Color, 0.06f);
 }
 
-void USOFxSubsystem::Tracer(const FVector& From, const FVector& To, float Speed, const FLinearColor& Color, float Width, float Length, bool bBolt)
+void USOFxSubsystem::Tracer(const FVector& From, const FVector& To, float Speed, const FLinearColor& Color, float Width, float Length, bool bBolt, float Wake)
 {
 	const FVector Path = To - From;
 	const float Distance = Path.Size();
@@ -1198,6 +1464,40 @@ void USOFxSubsystem::Tracer(const FVector& From, const FVector& To, float Speed,
 		Head.Color = FMath::Lerp(Color, FLinearColor::White, 0.3f);
 		Spawn(Head);
 	}
+	if (Wake > 0.0f)
+	{
+		// a HEAVY round ("tracer rounds for high-caliber weapons"): a bead of fire riding its head, and the air it tore
+		// left standing behind it a moment: a thin line of vapour, a length at a time, widening as it thins
+		FSOFxParticle Bead;
+		Bead.Kind = ESOFxKind::Glow;
+		Bead.Position = From;
+		Bead.Velocity = T.Velocity;
+		Bead.Life = T.Life;
+		Bead.Size0 = Bead.Size1 = Width * 2.6f;
+		Bead.Intensity0 = Bead.Intensity1 = 14.0f;
+		Bead.Color = FMath::Lerp(Color, FLinearColor::White, 0.45f);
+		Add(Bead);
+		const int32 Lengths = FMath::Clamp(FMath::CeilToInt(Distance / 320.0f), 1, 12);
+		const float Each = Distance / Lengths;
+		for (int32 i = 0; i < Lengths; ++i)
+		{
+			FSOFxParticle V;
+			V.Kind = ESOFxKind::Streak;
+			V.bWhole = true;
+			V.Axis = T.Axis;
+			V.Delay = Each * (i + 1.0f) / Speed;
+			V.Position = From + T.Axis * Each * (i + 1.0f);
+			V.Velocity = FVector(0.0f, 0.0f, 6.0f);
+			V.Length = Each;
+			V.Life = Random.FRandRange(0.28f, 0.5f) * FMath::Min(Wake, 1.3f);
+			V.Size0 = 1.4f * Wake;
+			V.Size1 = 5.0f * Wake;
+			V.Intensity0 = 1.3f;
+			V.Intensity1 = 0.0f;
+			V.Color = FLinearColor(0.78f, 0.84f, 0.92f);
+			Add(V);
+		}
+	}
 }
 
 void USOFxSubsystem::Trail(const FVector& From, const FVector& Velocity, float Gravity, float FlightTime, ETrail Kind, const FLinearColor& Color)
@@ -1225,6 +1525,7 @@ void USOFxSubsystem::Trail(const FVector& From, const FVector& Velocity, float G
 		Core.Size0 = Core.Size1 = Head.Size0 * 0.6f;
 		Core.Intensity0 = Core.Intensity1 = 1.0f;
 		Core.Color = Color * 0.35f;
+		Core.Glow = 0.5f;
 		Spawn(Core);
 	}
 	// Behind it: smoke puffs (rocket) or drips (goo) released along the path at the time the head passes.
@@ -1243,8 +1544,8 @@ void USOFxSubsystem::Trail(const FVector& From, const FVector& Velocity, float G
 			P.Life = Random.FRandRange(0.9f, 1.6f);
 			P.Size0 = 14.0f;
 			P.Size1 = Random.FRandRange(60.0f, 95.0f);
-			P.Intensity0 = 0.55f;
-			P.Color = FLinearColor(0.42f, 0.41f, 0.4f);
+			P.Intensity0 = 0.5f;
+			P.Color = FLinearColor(0.3f, 0.295f, 0.29f);            // (it takes the sun now: a mid grey was a white cloud)
 			P.Spin = Random.FRandRange(0.0f, 360.0f);
 			Spawn(P);
 			FSOFxParticle Ember = P;
@@ -1267,6 +1568,7 @@ void USOFxSubsystem::Trail(const FVector& From, const FVector& Velocity, float G
 			P.Intensity0 = 1.0f;
 			P.Intensity1 = 0.6f;
 			P.Color = Color * 0.6f;
+			P.Glow = 0.5f;
 			Spawn(P);
 		}
 	}
@@ -1282,77 +1584,285 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 	PendingShakes.Add({ Point, R, Delay });
 	if (Kind == EBlast::Fire)
 	{
-		// A real explosion (the owner, 2026-11-21: "a large explosion with a large blast radius", not "spikes coming
-		// out of the ground"): in the first instant a white-hot flash the size of the blast, then the fireball rolling
-		// up and out to the blast's radius (soft fire cards and torn tongues), black smoke boiling after it, a ring of
-		// dust racing out along the ground, debris and embers thrown to the edge and landing, a column of smoke
-		// standing for seconds, the ground scorched, the shock along it, and fire left burning. Nothing of it before
-		// the blast lands (Delay = the round's flight: everything here waits it out, the fire included).
-		const float K = FMath::Sqrt(R / 150.0f);   // (a grenade's 1.5 m is the unit; a rocket's 6 m is twice)
+		// A STAGED explosion (the owner's VFX rules, 2026-11-28: "multiple staged explosion events instead of a single
+		// burst: initial flash, fireball, pressure wave, debris burst, secondary detonations, lingering smoke"; and of
+		// the one before, 2026-11-21: "a large explosion with a large blast radius", not "spikes coming out of the
+		// ground"). Nothing of it before the blast lands (Delay = the round's flight: every stage waits it out).
+		const FSOFxLayers Layers(this);
+		const float K = FMath::Sqrt(R / 150.0f);   // (a grenade's 1.5 m is the unit; a rocket's 6 m is twice: its size by its yield)
+		const float Many = FMath::Clamp(K, 0.75f, 1.9f);
+		auto Num = [Many](int32 Base) { return FMath::Max(1, FMath::RoundToInt(Base * Many)); };
+		const FVector Heart = Point + N * R * 0.2f;
+		// what it went off on: the ground answers by what it is (the rules: "sand, snow, leaves, and vegetation react")
+		ESurface Ground = ESurface::Concrete;
+		if (bOnGround && GetWorld())
+		{
+			FHitResult Under;
+			FCollisionQueryParams Query(SCENE_QUERY_STAT(SOFxBlastGround), true);
+			Query.bReturnPhysicalMaterial = true;
+			if (GetWorld()->LineTraceSingleByChannel(Under, Point + N * 40.0f, Point - N * 60.0f, ECC_Visibility, Query))
+			{
+				Ground = SurfaceOf(Under);
+			}
+		}
+
+		// STAGE 1, the FLASH: in the first instant a white-hot light the size of the blast, a hard core in it, rays out of it
 		{
 			FSOFxParticle Flash;
 			Flash.Kind = ESOFxKind::Glow;
-			Flash.Position = Point + N * R * 0.2f;
+			Flash.Position = Heart;
 			Flash.Delay = Delay;
 			Flash.Life = 0.12f;
 			Flash.Size0 = R * 0.4f;
 			Flash.Size1 = R * 1.9f;
 			Flash.Intensity0 = 45.0f;
 			Flash.Color = FLinearColor(1.0f, 0.93f, 0.75f);
+			Flash.bSolo = true;
 			Spawn(Flash);
+			FSOFxParticle Core = Flash;
+			Core.Life = 0.07f;
+			Core.Size0 = R * 0.22f;
+			Core.Size1 = R * 0.75f;
+			Core.Intensity0 = 52.0f;
+			Core.Color = FLinearColor(1.0f, 0.98f, 0.92f);
+			Spawn(Core);
 		}
-		for (int32 i = 0; i < 12; ++i)   // the fireball: soft cards rolling up and out
+		// the AIR: bent by the heat at its heart for a second and more, and the pressure's shell racing out through it
+		HeatHaze(Point + N * R * 0.4f, R * 2.4f, 1.0f + 0.5f * K, 1.0f, Delay);
+		{
+			FSOFxParticle Shell;
+			Shell.Kind = ESOFxKind::Haze;
+			Shell.Position = Heart;
+			Shell.Delay = Delay;
+			Shell.Life = 0.34f;
+			Shell.Size0 = R * 0.7f;
+			Shell.Size1 = R * 5.5f;
+			Shell.Intensity0 = 1.0f;
+			Shell.Intensity1 = 0.0f;
+			Shell.Color = FLinearColor(1.0f, 0.0f, 0.0f);       // (its red: a ring, the air bent at its rim, not a pool)
+			Shell.Wind = 0.0f;
+			Spawn(Shell);
+		}
+		// (and what hangs in the air round it is thrown outward as it passes: smoke, dust, the last blast's embers)
+		PendingPushes.Add({ Point, R * 2.6f, R * 3.0f, Delay });
+
+		// STAGE 2, the FIREBALL: a BODY of fire, not a light (the rules: "no effect should appear flat, empty, or use a
+		// single sprite"): clouds born white-hot that roll up and out to the blast's radius, burn down through yellow and
+		// orange to red in their own folds and ARE the black smoke after; jets of it torn out ahead of it; more of it
+		// still turning in its own smoke a moment later; and the glare of it on the air round it
+		const auto Soot = [this]() { const float Tone = Random.FRandRange(0.03f, 0.075f); return FLinearColor(Tone * 1.15f, Tone, Tone * 0.88f); };
+		for (int32 i = 0, End = Num(24); i < End; ++i)
 		{
 			FSOFxParticle F;
-			F.Kind = ESOFxKind::Glow;
-			const FVector Dir = Random.VRandCone(N, FMath::DegreesToRadians(70.0f));
-			F.Position = Point + N * R * 0.15f + Dir * R * Random.FRandRange(0.05f, 0.3f);
-			F.Velocity = Dir * R * Random.FRandRange(1.2f, 2.6f) + N * R * 0.6f;
-			F.Drag = 3.5f;
-			F.Delay = Delay + Random.FRandRange(0.0f, 0.04f);
-			F.Life = Random.FRandRange(0.35f, 0.65f);
-			F.Size0 = R * 0.3f;
-			F.Size1 = R * Random.FRandRange(0.9f, 1.4f);
-			F.Intensity0 = 22.0f;
+			F.Kind = ESOFxKind::Smoke;
+			const bool bHeart = i < End / 3;
+			const FVector Dir = Random.VRandCone(N, FMath::DegreesToRadians(75.0f));
+			F.Position = Point + N * R * 0.15f + Dir * R * Random.FRandRange(0.05f, 0.35f);
+			F.Velocity = Dir * R * Random.FRandRange(1.1f, 2.4f) * (bHeart ? 0.55f : 1.0f) + N * R * 0.6f;
+			F.Drag = 3.2f;
+			F.Delay = Delay + Random.FRandRange(0.0f, 0.06f);
+			F.Life = Random.FRandRange(1.2f, 2.3f);
+			F.Size0 = R * Random.FRandRange(0.22f, 0.36f);
+			F.Size1 = R * Random.FRandRange(0.8f, 1.5f);
+			F.Intensity0 = 0.95f;
 			F.Intensity1 = 0.0f;
-			F.Color = FLinearColor(1.0f, Random.FRandRange(0.45f, 0.65f), 0.18f);
+			F.Heat = bHeart ? 1.3f : Random.FRandRange(0.85f, 1.1f);
+			F.HeatShare = Random.FRandRange(0.3f, 0.48f);
+			F.Color = Soot();
 			F.Spin = Random.FRandRange(0.0f, 360.0f);
+			F.bSolo = true;
 			Spawn(F);
 		}
-		for (int32 i = 0; i < 9; ++i)    // tongues of fire torn out of it
+		for (int32 i = 0, End = Num(5); i < End; ++i)     // jets of fire torn out of it, each drawn out along its own way
 		{
+			// (a few, of different lengths, one after another, orange not white: nine alike at once were the petals of a flower)
 			FSOFxParticle T;
-			T.Kind = ESOFxKind::Star;
-			T.Position = Point + N * R * 0.2f;
-			T.Axis = Random.VRandCone(N, FMath::DegreesToRadians(80.0f));
-			T.Velocity = T.Axis * R * 1.5f;
-			T.Drag = 4.0f;
-			T.Delay = Delay + Random.FRandRange(0.0f, 0.05f);
-			T.Life = Random.FRandRange(0.18f, 0.3f);
-			T.Length = R * Random.FRandRange(0.7f, 1.1f);
-			T.Size0 = R * 0.25f;
-			T.Size1 = R * 0.12f;
-			T.Intensity0 = 14.0f;
-			T.Color = FLinearColor(1.0f, 0.6f, 0.2f);
-			T.Spin = Random.FRandRange(0.0f, 360.0f);
+			T.Kind = ESOFxKind::Smoke;
+			T.Axis = Random.VRandCone(N, FMath::DegreesToRadians(78.0f));
+			T.Length = R * Random.FRandRange(0.35f, 1.05f);
+			T.Position = Heart + T.Axis * T.Length * 0.4f;
+			T.Velocity = T.Axis * R * Random.FRandRange(1.8f, 3.6f);
+			T.Drag = 4.5f;
+			T.Delay = Delay + Random.FRandRange(0.0f, 0.12f);
+			T.Life = Random.FRandRange(0.45f, 0.85f);
+			T.Size0 = R * Random.FRandRange(0.12f, 0.22f);
+			T.Size1 = R * Random.FRandRange(0.3f, 0.55f);
+			T.Intensity0 = 0.9f;
+			T.Intensity1 = 0.0f;
+			T.Heat = Random.FRandRange(0.7f, 0.95f);
+			T.HeatShare = 0.6f;
+			T.Color = Soot();
+			T.bSolo = true;
 			Spawn(T);
 		}
-		for (int32 i = 0; i < 14; ++i)   // black smoke boiling up after the fire
+		for (int32 i = 0, End = Num(10); i < End; ++i)    // the fire still turning in its own smoke as it rises, a moment later
+		{
+			FSOFxParticle F;
+			F.Kind = ESOFxKind::Smoke;
+			const FVector Dir = Random.VRandCone(N, FMath::DegreesToRadians(50.0f));
+			F.Position = Point + N * R * 0.35f + Dir * R * Random.FRandRange(0.1f, 0.4f);
+			F.Velocity = Dir * R * Random.FRandRange(0.5f, 1.0f) + N * R * 0.75f;
+			F.Drag = 2.2f;
+			F.Delay = Delay + Random.FRandRange(0.12f, 0.34f);
+			F.Life = Random.FRandRange(1.3f, 2.4f);
+			F.Size0 = R * 0.3f;
+			F.Size1 = R * Random.FRandRange(0.8f, 1.4f);
+			F.Intensity0 = 0.9f;
+			F.Intensity1 = 0.0f;
+			F.Heat = Random.FRandRange(0.6f, 0.85f);
+			F.HeatShare = Random.FRandRange(0.35f, 0.55f);
+			F.Color = Soot();
+			F.Spin = Random.FRandRange(0.0f, 360.0f);
+			F.bSolo = true;
+			Spawn(F);
+		}
+		for (int32 i = 0, End = Num(6); i < End; ++i)     // its glare: the light of the fire on the air round it
+		{
+			FSOFxParticle G;
+			G.Kind = ESOFxKind::Glow;
+			const FVector Dir = Random.VRandCone(N, FMath::DegreesToRadians(70.0f));
+			G.Position = Point + N * R * 0.25f + Dir * R * Random.FRandRange(0.05f, 0.3f);
+			G.Velocity = Dir * R * Random.FRandRange(0.8f, 1.5f) + N * R * 0.5f;
+			G.Drag = 3.5f;
+			G.Delay = Delay + Random.FRandRange(0.0f, 0.05f);
+			G.Life = Random.FRandRange(0.3f, 0.55f);
+			G.Size0 = R * Random.FRandRange(0.5f, 0.8f);
+			G.Size1 = R * Random.FRandRange(1.3f, 2.0f);
+			G.Intensity0 = Random.FRandRange(3.0f, 5.5f);
+			G.Intensity1 = 0.0f;
+			G.Color = FLinearColor(1.0f, Random.FRandRange(0.45f, 0.62f), Random.FRandRange(0.12f, 0.2f));
+			G.bSolo = true;
+			Spawn(G);
+		}
+
+		// STAGE 3, the DEBRIS burst: lumps thrown to the edge and beyond that land and lie there, fragments still burning
+		// that drag their smoke behind them, sparks, embers
+		for (int32 i = 0, End = Num(30); i < End; ++i)
+		{
+			FSOFxParticle D;
+			D.Kind = ESOFxKind::Chunk;
+			D.Position = Point + N * 10.0f;
+			D.Velocity = Random.VRandCone(N, FMath::DegreesToRadians(65.0f)) * R * Random.FRandRange(2.0f, 5.5f);
+			D.Gravity = 980.0f;
+			D.Drag = 0.4f;
+			D.Delay = Delay;
+			D.Life = Random.FRandRange(3.5f, 8.0f);              // ("debris remains active after explosions")
+			D.Size0 = D.Size1 = Random.FRandRange(2.5f, 11.0f) * K;
+			D.Intensity0 = D.Intensity1 = 1.0f;
+			// (what the ground is made of, some of it charred)
+			const FLinearColor Made = Ground == ESurface::Dirt || Ground == ESurface::Grass ? Earth : (Ground == ESurface::Metal ? FLinearColor(0.3f, 0.3f, 0.32f) : Dust);
+			D.Color = Made * (Random.FRand() < 0.45f ? Random.FRandRange(0.12f, 0.3f) : Random.FRandRange(0.5f, 0.95f));
+			D.Metal = Ground == ESurface::Metal ? 1.0f : 0.0f;
+			D.Spin = Random.FRandRange(0.0f, 360.0f);
+			D.SpinRate = Random.FRandRange(-900.0f, 900.0f);
+			D.Wind = 0.0f;
+			if (bOnGround)
+			{
+				D.FloorZ = Point.Z + 2.0f;
+				D.Bounce = Random.FRandRange(0.2f, 0.4f);
+			}
+			Spawn(D);
+		}
+		for (int32 i = 0, End = Num(7); i < End; ++i)     // ("burning fragments thrown outward with realistic trajectories")
+		{
+			FSOFxParticle B;
+			B.Kind = ESOFxKind::Glow;
+			B.Position = Point + N * 12.0f;
+			B.Velocity = Random.VRandCone(N, FMath::DegreesToRadians(55.0f)) * R * Random.FRandRange(2.4f, 5.0f);
+			B.Gravity = 760.0f;
+			B.Drag = 0.5f;
+			B.Delay = Delay + Random.FRandRange(0.0f, 0.03f);
+			B.Life = Random.FRandRange(1.3f, 2.4f);
+			B.Size0 = Random.FRandRange(3.0f, 5.5f) * K;
+			B.Size1 = B.Size0 * 0.5f;
+			B.Intensity0 = 26.0f;
+			B.Intensity1 = 3.0f;
+			B.Color = FLinearColor(1.0f, Random.FRandRange(0.5f, 0.7f), 0.2f);
+			B.Cool = 0.8f;
+			B.Trail = 42.0f;                                        // (puffs close enough to be one line of smoke: at 16 a second they were a string of beads)
+			B.Wind = 0.0f;
+			B.bSolo = true;
+			if (bOnGround)
+			{
+				B.FloorZ = Point.Z + 2.0f;
+				B.Bounce = 0.25f;
+			}
+			Spawn(B);
+		}
+		for (int32 i = 0, End = Num(18); i < End; ++i)    // sparks: quick and bright, gone in a third of a second
+		{
+			FSOFxParticle S;
+			S.Kind = ESOFxKind::Streak;
+			S.Position = Point + N * 8.0f;
+			S.Velocity = Random.VRandCone(N, FMath::DegreesToRadians(80.0f)) * R * Random.FRandRange(4.0f, 9.0f);
+			S.Gravity = 700.0f;
+			S.Drag = 2.4f;
+			S.Delay = Delay;
+			S.Life = Random.FRandRange(0.2f, 0.45f);
+			S.Size0 = S.Size1 = 1.5f * K;
+			S.Intensity0 = 30.0f;
+			S.Color = FLinearColor(1.0f, Random.FRandRange(0.72f, 0.92f), Random.FRandRange(0.35f, 0.6f));
+			S.Cool = 1.0f;
+			S.Streak = 0.5f;                                        // (bright specks flying, not rays out of the ground)
+			S.FloorZ = bOnGround ? static_cast<float>(Point.Z) + 1.0f : S.FloorZ;   // (it goes out where it lands)
+			Spawn(S);
+		}
+		for (int32 i = 0, End = Num(24); i < End; ++i)    // embers: slow, floating, carried off on the wind
+		{
+			FSOFxParticle E;
+			E.Kind = ESOFxKind::Glow;
+			E.Position = Point + N * 10.0f;
+			E.Velocity = Random.VRandCone(N, FMath::DegreesToRadians(75.0f)) * R * Random.FRandRange(1.5f, 4.5f);
+			E.Gravity = Random.FRandRange(120.0f, 420.0f);
+			E.Drag = 1.3f;
+			E.Delay = Delay;
+			E.Life = Random.FRandRange(0.9f, 2.6f);
+			E.Size0 = E.Size1 = Random.FRandRange(1.2f, 2.2f) * K;
+			E.Intensity0 = 16.0f;
+			E.Color = FMath::Lerp(Spark, FLinearColor::White, 0.3f);
+			E.Cool = 1.0f;
+			E.FloorZ = bOnGround ? static_cast<float>(Point.Z) + 1.0f : E.FloorZ;
+			Spawn(E);
+		}
+
+		// STAGE 4, the SMOKE: black and boiling after the fire, a column that stands and leans on the wind for seconds,
+		// a low bank that spreads along the ground under it, greyer at its edges
+		for (int32 i = 0, End = Num(24); i < End; ++i)
 		{
 			FSOFxParticle M;
 			M.Kind = ESOFxKind::Smoke;
-			const FVector Dir = Random.VRandCone(N, FMath::DegreesToRadians(60.0f));
-			M.Position = Point + N * R * 0.2f + Dir * R * 0.2f;
-			M.Velocity = Dir * R * Random.FRandRange(0.8f, 1.6f) + N * R * 0.5f;
+			const FVector Dir = Random.VRandCone(N, FMath::DegreesToRadians(65.0f));
+			M.Position = Heart + Dir * R * Random.FRandRange(0.1f, 0.35f);
+			M.Velocity = Dir * R * Random.FRandRange(0.7f, 1.7f) + N * R * 0.5f;
 			M.Drag = 2.2f;
-			M.Delay = Delay + Random.FRandRange(0.05f, 0.2f);
-			M.Life = Random.FRandRange(1.4f, 2.6f);
-			M.Size0 = R * 0.35f;
-			M.Size1 = R * Random.FRandRange(1.2f, 1.9f);
-			M.Intensity0 = 0.85f;
-			M.Color = FLinearColor(0.1f, 0.09f, 0.08f);
+			M.Delay = Delay + Random.FRandRange(0.05f, 0.24f);
+			M.Life = Random.FRandRange(1.6f, 3.2f);
+			M.Size0 = R * Random.FRandRange(0.22f, 0.4f);
+			M.Size1 = R * Random.FRandRange(0.9f, 2.0f);
+			M.Intensity0 = Random.FRandRange(0.7f, 0.92f);
+			const float Tone = Random.FRandRange(0.03f, 0.09f);     // (black and oily: it takes the sun now, a mid grey was road dust)
+			M.Color = FLinearColor(Tone * 1.05f, Tone, Tone * 0.97f);
 			M.Spin = Random.FRandRange(0.0f, 360.0f);
+			M.bSolo = true;
 			Spawn(M);
+		}
+		for (int32 i = 0, End = Num(20); i < End; ++i)    // the column ("lingering smoke", "large volumetric smoke clouds with realistic expansion")
+		{
+			FSOFxParticle Column;
+			Column.Kind = ESOFxKind::Smoke;
+			Column.Position = Point + N * R * 0.3f + Random.VRand() * R * 0.2f;
+			Column.Velocity = N * Random.FRandRange(R * 0.45f, R * 0.95f) + FVector(0, 0, Random.FRandRange(40.0f, 90.0f)) + Random.VRand() * 30.0f;
+			Column.Drag = 0.9f;
+			Column.Delay = Delay + 0.15f + i * 0.05f;
+			Column.Life = Random.FRandRange(4.5f, 8.5f);
+			Column.Size0 = R * Random.FRandRange(0.3f, 0.45f);
+			Column.Size1 = R * Random.FRandRange(1.3f, 3.0f);
+			Column.Intensity0 = Random.FRandRange(0.4f, 0.6f);
+			const float Tone = Random.FRandRange(0.06f, 0.17f);     // (greyer as it rises and thins)
+			Column.Color = FLinearColor(Tone * 1.04f, Tone, Tone * 0.97f);
+			Column.Spin = Random.FRandRange(0.0f, 360.0f);
+			Column.bSolo = true;
+			Spawn(Column);
 		}
 		if (bOnGround)
 		{
@@ -1368,7 +1878,7 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 			Ring.Intensity0 = 0.7f;
 			Ring.Color = FLinearColor(0.5f, 0.45f, 0.38f);
 			Spawn(Ring);
-			for (int32 i = 0; i < 10; ++i)   // dust lifted round the rim
+			for (int32 i = 0, End = Num(11); i < End; ++i)   // dust lifted round the rim
 			{
 				const float A = Random.FRandRange(0.0f, UE_TWO_PI);
 				FSOFxParticle D;
@@ -1377,7 +1887,7 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 				D.Velocity = (D.Position - Point).GetSafeNormal() * R * 0.9f + N * R * 0.35f;
 				D.Drag = 2.5f;
 				D.Delay = Delay + 0.08f;
-				D.Life = Random.FRandRange(1.0f, 1.8f);
+				D.Life = Random.FRandRange(1.0f, 1.9f);
 				D.Size0 = R * 0.2f;
 				D.Size1 = R * Random.FRandRange(0.6f, 1.0f);
 				D.Intensity0 = 0.6f;
@@ -1385,60 +1895,70 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 				D.Spin = Random.FRandRange(0.0f, 360.0f);
 				Spawn(D);
 			}
-		}
-		for (int32 i = 0; i < 22; ++i)   // debris thrown to the edge and beyond, landing
-		{
-			FSOFxParticle D;
-			D.Kind = ESOFxKind::Smoke;
-			D.Position = Point + N * 10.0f;
-			D.Velocity = Random.VRandCone(N, FMath::DegreesToRadians(65.0f)) * R * Random.FRandRange(2.0f, 5.5f);
-			D.Gravity = 980.0f;
-			D.Drag = 0.4f;
-			D.Delay = Delay;
-			D.Life = Random.FRandRange(1.2f, 2.6f);
-			D.Size0 = D.Size1 = Random.FRandRange(3.0f, 8.0f) * K;
-			D.Intensity0 = D.Intensity1 = 1.0f;
-			D.Color = FLinearColor(0.12f, 0.1f, 0.09f);
-			D.Spin = Random.FRandRange(0.0f, 360.0f);
-			if (bOnGround)
+			for (int32 i = 0, End = Num(8); i < End; ++i)    // the bank that spreads low and hangs
 			{
-				D.FloorZ = Point.Z + 2.0f;
-				D.Bounce = 0.3f;
+				const float A = Random.FRandRange(0.0f, UE_TWO_PI);
+				const FVector Out = Side * FMath::Cos(A) + Up2 * FMath::Sin(A);
+				FSOFxParticle Low;
+				Low.Kind = ESOFxKind::Smoke;
+				Low.Position = Point + Out * R * Random.FRandRange(0.2f, 0.7f) + N * R * 0.12f;
+				Low.Velocity = Out * R * Random.FRandRange(0.25f, 0.6f) + N * 12.0f;
+				Low.Drag = 1.1f;
+				Low.Delay = Delay + Random.FRandRange(0.25f, 0.6f);
+				Low.Life = Random.FRandRange(4.0f, 7.5f);
+				Low.Size0 = R * 0.4f;
+				Low.Size1 = R * Random.FRandRange(1.4f, 2.2f);
+				Low.Intensity0 = Random.FRandRange(0.26f, 0.4f);
+				const float Tone = Random.FRandRange(0.2f, 0.34f);
+				Low.Color = FLinearColor(Tone * 1.05f, Tone, Tone * 0.93f);
+				Low.Spin = Random.FRandRange(0.0f, 360.0f);
+				Low.bSolo = true;
+				Spawn(Low);
 			}
-			Spawn(D);
+			// what the ground is made of comes up with it and comes down slowly: grass and leaves, sand, water, sparks off steel
+			if (Ground == ESurface::Grass || Ground == ESurface::Dirt || Ground == ESurface::Water || Ground == ESurface::Metal)
+			{
+				for (int32 i = 0, End = Num(Ground == ESurface::Metal ? 14 : 22); i < End; ++i)
+				{
+					const float A = Random.FRandRange(0.0f, UE_TWO_PI);
+					const FVector Out = Side * FMath::Cos(A) + Up2 * FMath::Sin(A);
+					FSOFxParticle Bit;
+					Bit.Kind = Ground == ESurface::Metal ? ESOFxKind::Streak : (Ground == ESurface::Water ? ESOFxKind::Smoke : ESOFxKind::Chunk);
+					Bit.SpinRate = Random.FRandRange(-600.0f, 600.0f);
+					Bit.Tall = Ground == ESurface::Grass ? Random.FRandRange(2.0f, 3.5f) : 1.0f;   // (a torn blade is long)
+					Bit.Cool = Ground == ESurface::Metal ? 1.0f : 0.0f;
+					Bit.Streak = 0.5f;
+					Bit.Position = Point + Out * R * Random.FRandRange(0.1f, 0.9f) + N * 6.0f;
+					Bit.Velocity = (Out * Random.FRandRange(0.6f, 1.6f) + N * Random.FRandRange(1.2f, 2.8f)) * R * 1.3f;
+					Bit.Gravity = Ground == ESurface::Grass ? 300.0f : (Ground == ESurface::Metal ? 800.0f : 700.0f);
+					Bit.Drag = Ground == ESurface::Grass ? 1.6f : 0.8f;
+					Bit.Wind = Ground == ESurface::Grass ? 0.7f : 0.15f;
+					Bit.Delay = Delay + Random.FRandRange(0.0f, 0.06f);
+					Bit.Life = Ground == ESurface::Grass ? Random.FRandRange(1.6f, 3.4f) : (Ground == ESurface::Metal ? Random.FRandRange(0.25f, 0.5f) : Random.FRandRange(0.9f, 1.8f));
+					Bit.Size0 = Bit.Size1 = Ground == ESurface::Metal ? 1.4f : Random.FRandRange(1.5f, 4.0f) * K;
+					Bit.Intensity0 = Bit.Intensity1 = Ground == ESurface::Metal ? 26.0f : (Ground == ESurface::Water ? 0.6f : 1.0f);
+					Bit.Color = Ground == ESurface::Grass ? FLinearColor(Random.FRandRange(0.14f, 0.24f), Random.FRandRange(0.22f, 0.32f), 0.08f)
+						: (Ground == ESurface::Water ? Water : (Ground == ESurface::Metal ? Spark : Earth * Random.FRandRange(0.8f, 1.2f)));
+					Bit.Spin = Random.FRandRange(0.0f, 360.0f);
+					Spawn(Bit);
+				}
+			}
 		}
-		for (int32 i = 0; i < 24; ++i)   // embers
+
+		// STAGE 5, the SECONDARY detonations: what it set off going after it, smaller, here and there in its fire
+		if (R >= 120.0f)
 		{
-			FSOFxParticle E;
-			E.Kind = ESOFxKind::Glow;
-			E.Position = Point + N * 10.0f;
-			E.Velocity = Random.VRandCone(N, FMath::DegreesToRadians(75.0f)) * R * Random.FRandRange(1.5f, 4.5f);
-			E.Gravity = 420.0f;
-			E.Drag = 1.3f;
-			E.Delay = Delay;
-			E.Life = Random.FRandRange(0.8f, 1.8f);
-			E.Size0 = E.Size1 = 1.8f * K;
-			E.Intensity0 = 16.0f;
-			E.Color = Spark;
-			Spawn(E);
+			for (int32 i = 0, End = FMath::Clamp(FMath::RoundToInt(2.0f * K), 2, 5); i < End; ++i)
+			{
+				const float A = Random.FRandRange(0.0f, UE_TWO_PI);
+				const FVector At = Point + (Side * FMath::Cos(A) + Up2 * FMath::Sin(A)) * R * Random.FRandRange(0.25f, 0.8f) + N * R * Random.FRandRange(0.1f, 0.5f);
+				Pop(At, N, R * Random.FRandRange(0.22f, 0.36f), Delay + Random.FRandRange(0.14f, 0.6f));
+			}
 		}
-		for (int32 i = 0; i < 8; ++i)    // the column standing after it
-		{
-			FSOFxParticle Column;
-			Column.Kind = ESOFxKind::Smoke;
-			Column.Position = Point + N * R * 0.3f + Random.VRand() * R * 0.15f;
-			Column.Velocity = N * Random.FRandRange(R * 0.5f, R * 0.9f) + FVector(0, 0, 60.0f) + Random.VRand() * 25.0f;
-			Column.Drag = 1.0f;
-			Column.Delay = Delay + 0.15f + i * 0.06f;
-			Column.Life = Random.FRandRange(3.0f, 5.0f);
-			Column.Size0 = R * 0.4f;
-			Column.Size1 = R * Random.FRandRange(1.6f, 2.6f);
-			Column.Intensity0 = 0.6f;
-			Column.Color = FLinearColor(0.11f, 0.1f, 0.09f);
-			Column.Spin = Random.FRandRange(0.0f, 360.0f);
-			Spawn(Column);
-		}
+
+		// its LIGHT: the flash's, then the fire's own glow dying after it ("dynamic lighting generated during detonation", "proper light fade timing")
 		PendingLights.Add({ Point + N * R * 0.4f, Fire, 2600.0f * K, 0.3f, Delay });
+		PendingLights.Add({ Point + N * R * 0.5f, FLinearColor(1.0f, 0.5f, 0.2f), 700.0f * K, 1.1f, Delay + 0.1f });
 		if (bOnGround)
 		{
 			Shockwave(Point, R * 1.6f, Fire, Delay);
@@ -1447,7 +1967,13 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 		}
 		return;
 	}
+	const FSOFxLayers Layers(this);
 	const int32 Sparks = Kind == EBlast::Zap ? 14 : 10;
+	if (Kind == EBlast::Zap)
+	{
+		HeatHaze(Point + N * R * 0.3f, R * 1.6f, 0.5f, 0.7f, Delay);
+	}
+	PendingPushes.Add({ Point, R * 1.8f, R * 1.6f, Delay });
 	// flash core
 	for (int32 i = 0; i < 3; ++i)
 	{
@@ -1479,6 +2005,8 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 		S.Size1 = S.Size0 * 0.6f;
 		S.Intensity0 = Kind == EBlast::Acid ? 1.0f : 30.0f;
 		S.Color = Color;
+		S.Glow = 0.6f;
+		S.Streak = 0.5f;
 		Spawn(S);
 	}
 	// mist
@@ -1495,6 +2023,7 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 		M.Size1 = R * Random.FRandRange(1.0f, 1.6f);
 		M.Intensity0 = 0.45f;
 		M.Color = Color * 0.5f;
+		M.Glow = 0.8f;
 		M.Spin = Random.FRandRange(0.0f, 360.0f);
 		Spawn(M);
 	}
@@ -1543,27 +2072,42 @@ void USOFxSubsystem::Blast(const FVector& Point, const FVector& Normal, float Ra
 
 void USOFxSubsystem::Shockwave(const FVector& Point, float Radius, const FLinearColor& Color, float Delay)
 {
+	const FSOFxLayers Layers(this);
 	const float R = FMath::Max(Radius, 100.0f);
 	const FVector Up = FVector::UpVector;
-	// the ring: streaks racing out along the ground (drag 3 over 0.55 s carries a particle 0.269 of its speed)
-	const int32 Rays = 56;
-	for (int32 i = 0; i < Rays; ++i)
+	// the RING: the shock itself racing out along the ground to its reach, ONE unbroken front (56 streaks laid end to
+	// end read as rows of dashes from a man's height), a second fainter one a step behind it, the air bent at its rim
 	{
-		const float A = (i + Random.FRand() * 0.6f) / Rays * 2.0f * UE_PI;
-		const FVector Dir(FMath::Cos(A), FMath::Sin(A), 0.0f);
-		FSOFxParticle S;
-		S.Kind = ESOFxKind::Streak;
-		S.Position = Point + Dir * 40.0f + Up * 6.0f;
-		S.Velocity = Dir * (R - 40.0f) / 0.269f * Random.FRandRange(0.82f, 1.0f) + Up * Random.FRandRange(0.0f, 60.0f);
-		S.Drag = 3.0f;
-		S.Delay = Delay;
-		S.Life = 0.55f;
-		S.Size0 = 3.5f;
-		S.Size1 = 1.4f;
-		S.Length = 90.0f;
-		S.Intensity0 = 26.0f;
-		S.Color = Color;
-		Spawn(S);
+		FSOFxParticle Ring;
+		Ring.Kind = ESOFxKind::Glow;
+		Ring.Shape = 1;
+		Ring.Position = Point + Up * 5.0f;
+		Ring.Axis = Up;
+		Ring.bFlat = true;
+		Ring.Delay = Delay;
+		Ring.Life = 0.55f;
+		Ring.Size0 = R * 0.35f;
+		Ring.Size1 = R * 2.0f / 0.86f;                             // (its front is drawn at 0.86 of the card's half width)
+		Ring.Intensity0 = 15.0f;
+		Ring.Intensity1 = 0.0f;
+		Ring.Color = Color;
+		Ring.Spin = Random.FRandRange(0.0f, 360.0f);
+		Add(Ring);
+		FSOFxParticle Second = Ring;
+		Second.Delay = Delay + 0.05f;
+		Second.Life = 0.6f;
+		Second.Size1 = Ring.Size1 * 0.82f;
+		Second.Intensity0 = 6.0f;
+		Second.Color = FMath::Lerp(Color, FLinearColor::White, 0.4f);
+		Second.Spin = Random.FRandRange(0.0f, 360.0f);
+		Add(Second);
+		FSOFxParticle Bend = Ring;
+		Bend.Kind = ESOFxKind::Haze;
+		Bend.Shape = 0;
+		Bend.Intensity0 = 0.8f;
+		Bend.Color = FLinearColor(1.0f, 0.0f, 0.0f);               // (its red: a ring)
+		Bend.Wind = 0.0f;
+		Add(Bend);
 	}
 	// light rolling out with it, and the dust it lifts, which hangs
 	for (int32 i = 0; i < 16; ++i)
@@ -1622,6 +2166,7 @@ void USOFxSubsystem::Shockwave(const FVector& Point, float Radius, const FLinear
 		C.Size1 = 1.0f;
 		C.Intensity0 = 24.0f;
 		C.Color = Color;
+		C.Streak = 0.55f;
 		Spawn(C);
 	}
 	PendingLights.Add({ Point + Up * 60.0f, Color, 1800.0f, 0.22f, Delay });
@@ -1799,6 +2344,7 @@ void USOFxSubsystem::Ward(const FVector& Feet, float Height, const FLinearColor&
 
 void USOFxSubsystem::Impact(const FVector& Point, const FVector& Normal, bool bFlesh, const FLinearColor& Blood, float Delay, bool bDecal, ESurface Surface)
 {
+	const FSOFxLayers Layers(this);
 	if (Delay > 0.0f)
 	{
 		Pending.Add({ Point, Normal.GetSafeNormal(), Blood, Delay, bFlesh, bDecal, Surface });
@@ -1856,7 +2402,9 @@ void USOFxSubsystem::Impact(const FVector& Point, const FVector& Normal, bool bF
 			S.Life = Random.FRandRange(Life * 0.5f, Life);
 			S.Size0 = S.Size1 = Width;
 			S.Intensity0 = Bright;
-			S.Color = Spark;
+			S.Color = FMath::Lerp(Spark, FLinearColor::White, Random.FRandRange(0.2f, 0.6f));   // (white-hot off the steel, orange and red as it falls)
+			S.Cool = 1.0f;
+			S.Streak = Random.FRandRange(0.3f, 0.6f);               // (specks with a short tail: at full length a shower was a fan of rays)
 			Spawn(S);
 		}
 	};
@@ -1891,23 +2439,27 @@ void USOFxSubsystem::Impact(const FVector& Point, const FVector& Normal, bool bF
 			Spawn(D);
 		}
 	};
-	// bits thrown off (chips, crumbs, splinters, drops): small, with weight, in the surface's own colour
-	auto Bits = [&](int32 Count, const FLinearColor& Col, float Size, float Speed, float Cone, bool bStreak = false)
+	// bits thrown off (chips, crumbs, splinters, drops): small, with weight, in the surface's own colour. SOLID bits,
+	// lit as the world is and tumbling (a splinter long and thin); drops of water are mist.
+	enum class EBit : uint8 { Chip, Splinter, Drop };
+	auto Bits = [&](int32 Count, const FLinearColor& Col, float Size, float Speed, float Cone, EBit Bit = EBit::Chip)
 	{
 		for (int32 i = 0; i < Count; ++i)
 		{
 			FSOFxParticle B;
-			B.Kind = bStreak ? ESOFxKind::Streak : ESOFxKind::Smoke;
+			B.Kind = Bit == EBit::Drop ? ESOFxKind::Smoke : ESOFxKind::Chunk;
 			B.Position = Point + N * 2.0f;
 			B.Velocity = Random.VRandCone(N, FMath::DegreesToRadians(Cone)) * Random.FRandRange(Speed * 0.3f, Speed);
 			B.Gravity = 980.0f;
 			B.Drag = 0.8f;
 			B.Life = Random.FRandRange(0.35f, 0.7f);
-			B.Size0 = B.Size1 = Random.FRandRange(Size * 0.6f, Size);
-			B.Intensity0 = bStreak ? 1.6f : 1.0f;
-			B.Intensity1 = bStreak ? 0.8f : 0.8f;
-			B.Color = Col;
+			B.Size0 = B.Size1 = Random.FRandRange(Size * 0.6f, Size) * (Bit == EBit::Splinter ? 0.4f : 1.0f);
+			B.Tall = Bit == EBit::Splinter ? Random.FRandRange(3.5f, 6.0f) : 1.0f;
+			B.Intensity0 = 1.0f;
+			B.Intensity1 = 0.8f;
+			B.Color = Col * Random.FRandRange(0.75f, 1.15f);
 			B.Spin = Random.FRandRange(0.0f, 360.0f);
+			B.SpinRate = Random.FRandRange(-1100.0f, 1100.0f);
 			Spawn(B);
 		}
 	};
@@ -1920,7 +2472,7 @@ void USOFxSubsystem::Impact(const FVector& Point, const FVector& Normal, bool bF
 		Sparks(16, 1500.0f, 0.45f, 70.0f, 40.0f);
 		Sparks(3, 1800.0f, 0.3f, 88.0f, 30.0f, 2.0f);
 		Hot(22.0f, 34.0f, FMath::Lerp(Spark, FLinearColor::White, 0.4f));
-		Bits(5, FLinearColor(0.5f, 0.5f, 0.52f), 1.6f, 500.0f, 60.0f);
+		Bits(5, FLinearColor(0.5f, 0.5f, 0.52f), 1.6f, 500.0f, 60.0f);    // (flakes of the plate)
 		Puff(2, FLinearColor(0.5f, 0.5f, 0.52f), 40.0f, 0.7f, 100.0f, 0.5f);
 		Sound = TEXT("impact_metal");
 		break;
@@ -1934,7 +2486,7 @@ void USOFxSubsystem::Impact(const FVector& Point, const FVector& Normal, bool bF
 		break;
 	case ESurface::Wood:
 		// splinters: pale slivers spinning off, a little dust, one or two sparks off a nail
-		Bits(8, Wood, 2.2f, 650.0f, 50.0f, true);
+		Bits(8, Wood, 2.2f, 650.0f, 50.0f, EBit::Splinter);
 		Puff(3, FLinearColor(0.55f, 0.48f, 0.38f), 50.0f, 0.9f, 120.0f, 0.7f);
 		Sparks(2, 900.0f, 0.2f, 60.0f, 20.0f);
 		Sound = TEXT("impact_wood");
@@ -1942,7 +2494,7 @@ void USOFxSubsystem::Impact(const FVector& Point, const FVector& Normal, bool bF
 	case ESurface::Water:
 	{
 		// a splash: white drops thrown up, a ring opening on the surface, a mist hanging over it
-		Bits(12, Water, 2.4f, 520.0f, 28.0f);
+		Bits(12, Water, 2.4f, 520.0f, 28.0f, EBit::Drop);
 		Puff(2, Water, 40.0f, 0.5f, 120.0f, 0.35f);
 		FSOFxParticle Ring;
 		Ring.Kind = ESOFxKind::Smoke;
@@ -1976,6 +2528,7 @@ void USOFxSubsystem::Impact(const FVector& Point, const FVector& Normal, bool bF
 
 void USOFxSubsystem::HitKind(const FVector& Point, const FVector& Normal, bool bShield, bool bShieldBroken, bool bCrit, bool bWeak, const FLinearColor& Color)
 {
+	const FSOFxLayers Layers(this);
 	const FVector N = Normal.GetSafeNormal(1e-4f, FVector::UpVector);
 	const FVector Side = FVector::CrossProduct(N, FMath::Abs(N.Z) < 0.9f ? FVector::UpVector : FVector::ForwardVector).GetSafeNormal();
 	const FVector Up2 = FVector::CrossProduct(Side, N);
@@ -2094,6 +2647,7 @@ void USOFxSubsystem::Burn(const FVector& Point, const FVector& Normal, float Rad
 
 void USOFxSubsystem::Pool(const FVector& Point, const FVector& Normal, float Radius, const FLinearColor& Color, float Delay, float Duration)
 {
+	const FSOFxLayers Layers(this);
 	const UWorld* World = GetWorld();
 	if (!World || World->GetNetMode() == NM_DedicatedServer)
 	{
@@ -2173,6 +2727,7 @@ void USOFxSubsystem::Pool(const FVector& Point, const FVector& Normal, float Rad
 		Fume.Size1 = Fume.Size0 * 3.0f;
 		Fume.Intensity0 = 0.32f;
 		Fume.Color = Color * 0.55f;
+		Fume.Glow = 0.7f;
 		Fume.Spin = Random.FRandRange(0.0f, 360.0f);
 		Spawn(Fume);
 		FSOFxParticle Pop;
@@ -2228,7 +2783,7 @@ void USOFxSubsystem::FlashLight(const FVector& Point, float Intensity, const FLi
 	{
 		return;
 	}
-	if (Lights.Num() < 4)
+	if (Lights.Num() < 8)                                       // ("every major effect generates temporary dynamic lights": four ran out in one fight)
 	{
 		UPointLightComponent* Light = NewObject<UPointLightComponent>(Host.Get());
 		Light->SetCastShadows(false);
@@ -2243,13 +2798,369 @@ void USOFxSubsystem::FlashLight(const FVector& Point, float Intensity, const FLi
 	if (UPointLightComponent* Light = Flash.Light.Get())
 	{
 		Light->SetWorldLocation(Point);
-		Light->SetAttenuationRadius(Intensity > 1000.0f ? 1600.0f : 450.0f); // explosions light the surroundings
+		// (as far as its strength carries: a muzzle's a few metres, a rocket's the street; in fog it is seen in the air)
+		Light->SetAttenuationRadius(FMath::Clamp(140.0f * FMath::Pow(FMath::Max(Intensity, 1.0f), 0.36f), 380.0f, 3200.0f));
+		Light->SetVolumetricScatteringIntensity(1.6f);
 		Light->SetLightColor(Color);
 		Light->SetIntensity(Intensity);
 		Flash.Age = 0.0f;
 		Flash.Life = Duration;
 		Flash.Peak = Intensity;
 	}
+}
+
+// --- The owner's VFX rules (docs/art/VFX_RULES.md): what the effects are built from -----------------------------
+
+void USOFxSubsystem::HeatHaze(const FVector& At, float Size, float Life, float Strength, float Delay, const FSOFxAnchor& Anchor)
+{
+	// the air bent by heat: three pools of it, one over another, rising and widening, each a little out of step with
+	// the others so the shimmer never repeats
+	for (int32 i = 0; i < 3; ++i)
+	{
+		FSOFxParticle H;
+		H.Kind = ESOFxKind::Haze;
+		H.Anchor = Anchor;
+		H.Position = At + Random.VRand() * Size * 0.12f;
+		H.Velocity = FVector(0.0f, 0.0f, Random.FRandRange(18.0f, 55.0f)) * FMath::Clamp(Size / 120.0f, 0.2f, 1.6f);
+		H.Delay = Delay + i * 0.03f;
+		H.Life = Life * Random.FRandRange(0.75f, 1.15f);
+		H.Size0 = Size * Random.FRandRange(0.45f, 0.7f);
+		H.Size1 = Size * Random.FRandRange(0.9f, 1.25f);
+		H.Intensity0 = Strength;
+		H.bHold = true;
+		H.Spin = Random.FRandRange(0.0f, 360.0f);
+		H.Color = FLinearColor(0.0f, 0.0f, 0.0f);
+		Add(H);
+	}
+}
+
+void USOFxSubsystem::Shimmer(const FVector& At, float Size, float Life, float Strength, float Delay)
+{
+	FSOFxParticle H;
+	H.Kind = ESOFxKind::Haze;
+	H.Position = At;
+	H.Delay = Delay;
+	H.Life = Life;
+	H.Size0 = Size * 0.6f;
+	H.Size1 = Size;
+	H.Intensity0 = Strength;
+	H.bHold = true;
+	H.Spin = Random.FRandRange(0.0f, 360.0f);
+	H.Color = FLinearColor(0.0f, 0.0f, 0.0f);
+	H.Wind = 0.0f;
+	Add(H);
+}
+
+void USOFxSubsystem::Arcs(const FVector& At, const FVector& Normal, float Reach, int32 Count, const FLinearColor& Color, float Delay, float Cone, float Hug)
+{
+	// ("electrical arcs"): light stepping out from a point in jagged chains, each a few short strokes one after
+	// another, a different way every time, gone in a tenth of a second
+	const FVector N = Normal.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+	for (int32 Arc = 0; Arc < Count; ++Arc)
+	{
+		FVector P = At;
+		FVector Dir = Random.VRandCone(N, FMath::DegreesToRadians(Cone));
+		const int32 Steps = Random.RandRange(3, 5);
+		for (int32 Step = 0; Step < Steps; ++Step)
+		{
+			if (Hug > 0.0f)
+			{
+				Dir = (Dir - N * FVector::DotProduct(Dir, N) * Hug).GetSafeNormal(UE_SMALL_NUMBER, Dir);   // (it crawls along the surface)
+			}
+			const float Len = Reach * Random.FRandRange(0.16f, 0.34f);
+			FSOFxParticle S;
+			S.Kind = ESOFxKind::Streak;
+			S.Position = P + Dir * Len;
+			S.Axis = Dir;
+			S.Length = Len;
+			S.bWhole = true;
+			S.Delay = Delay + Step * 0.01f;
+			S.Life = Random.FRandRange(0.05f, 0.11f);
+			S.Size0 = S.Size1 = FMath::Clamp(Reach * 0.035f, 0.5f, 3.0f) * Random.FRandRange(0.7f, 1.2f);
+			S.Intensity0 = 28.0f;
+			S.bHold = true;
+			S.Color = FMath::Lerp(Color, FLinearColor::White, 0.45f);
+			Add(S);
+			P += Dir * Len;
+			Dir = (Dir + Random.VRand() * 0.75f).GetSafeNormal();
+		}
+	}
+}
+
+void USOFxSubsystem::BarrelSmoke(const FVector& Muzzle, const FVector& Dir, float Seconds, float Amount, const FSOFxAnchor& Anchor)
+{
+	// ("lingering smoke after sustained firing"): thin grey wisps leaving the muzzle one after another, each starting
+	// where the muzzle is by then, then let go to rise and lean on the wind
+	const FVector D = Dir.GetSafeNormal();
+	const int32 Wisps = FMath::Clamp(FMath::RoundToInt(Seconds * 11.0f * Amount), 3, 60);
+	for (int32 i = 0; i < Wisps; ++i)
+	{
+		FSOFxParticle W;
+		W.Kind = ESOFxKind::Smoke;
+		W.Anchor = Anchor;
+		W.bFreeAtBirth = true;
+		W.Position = Muzzle + D * Random.FRandRange(0.0f, 4.0f);
+		W.Velocity = D * Random.FRandRange(4.0f, 16.0f) + FVector(0.0f, 0.0f, Random.FRandRange(22.0f, 46.0f)) + Random.VRand() * 6.0f;
+		W.Drag = 0.9f;
+		W.Wind = 1.1f;
+		W.Delay = Seconds * (i + Random.FRand()) / Wisps;
+		W.Life = Random.FRandRange(1.1f, 2.3f);
+		W.Size0 = Random.FRandRange(1.5f, 3.0f);
+		W.Size1 = Random.FRandRange(14.0f, 30.0f) * FMath::Sqrt(FMath::Max(Amount, 0.2f));
+		// (thinner as the barrel cools: the last wisps are barely there)
+		W.Intensity0 = Random.FRandRange(0.16f, 0.3f) * FMath::Lerp(1.0f, 0.35f, static_cast<float>(i) / Wisps);
+		const float Tone = Random.FRandRange(0.68f, 0.86f);        // (pale: it takes the sun now)
+		W.Color = FLinearColor(Tone, Tone, Tone * 1.03f);
+		W.Spin = Random.FRandRange(0.0f, 360.0f);
+		W.bSolo = true;
+		Add(W);
+	}
+}
+
+void USOFxSubsystem::Charge(const FVector& At, float Radius, float Time, const FLinearColor& Color)
+{
+	// An ability's CHARGING phase (the rules: "visible charging phase"; "every major ability uses multiple layered
+	// particle systems"): motes of its light appearing all round and streaming in to it, quicker and more as the time
+	// runs out; a core that grows; the air drawn tight round it; dust pulled in along the ground under it.
+	const float T = FMath::Max(Time, 0.08f), R = FMath::Max(Radius, 30.0f);
+	const int32 Motes = FMath::Clamp(FMath::RoundToInt(46.0f * T / 0.5f), 18, 150);
+	for (int32 i = 0; i < Motes; ++i)
+	{
+		FSOFxParticle M;
+		M.Kind = i % 3 == 0 ? ESOFxKind::Streak : ESOFxKind::Glow;
+		const FVector Off = Random.VRand() * R * Random.FRandRange(0.5f, 1.0f);
+		const float Start = T * FMath::Pow(Random.FRand(), 0.7f) * 0.8f, Flight = FMath::Max(T - Start, 0.06f);
+		M.Position = At + Off;
+		M.Velocity = -Off / Flight;
+		M.Delay = Start;
+		M.Life = Flight;
+		M.Size0 = Random.FRandRange(1.0f, 2.8f);
+		M.Size1 = M.Size0 * 0.5f;
+		M.Intensity0 = Random.FRandRange(6.0f, 16.0f);
+		M.Intensity1 = M.Intensity0 * 1.5f;
+		M.Color = FMath::Lerp(Color, FLinearColor::White, Random.FRandRange(0.0f, 0.45f));
+		M.Wind = 0.0f;
+		M.bSolo = true;
+		Add(M);
+	}
+	{
+		FSOFxParticle Core;
+		Core.Kind = ESOFxKind::Glow;
+		Core.Position = At;
+		Core.Life = T;
+		Core.Size0 = R * 0.06f;
+		Core.Size1 = R * 0.34f;
+		Core.Intensity0 = 2.0f;
+		Core.Intensity1 = 16.0f;
+		Core.Color = Color;
+		Add(Core);
+		FSOFxParticle Hot = Core;
+		Hot.Size0 = R * 0.03f;
+		Hot.Size1 = R * 0.14f;
+		Hot.Intensity1 = 30.0f;
+		Hot.Color = FMath::Lerp(Color, FLinearColor::White, 0.7f);
+		Add(Hot);
+	}
+	for (int32 i = 0; i < 10; ++i)                              // dust drawn in along the ground
+	{
+		const float A = Random.FRandRange(0.0f, UE_TWO_PI);
+		const FVector Out(FMath::Cos(A), FMath::Sin(A), 0.0f);
+		FSOFxParticle D;
+		D.Kind = ESOFxKind::Smoke;
+		D.Position = At + Out * R * Random.FRandRange(0.6f, 1.1f) - FVector(0.0f, 0.0f, FMath::Min(R * 0.5f, 60.0f));
+		D.Velocity = -Out * R / T * 0.6f + FVector(0.0f, 0.0f, 18.0f);
+		D.Drag = 1.2f;
+		D.Delay = Random.FRandRange(0.0f, T * 0.5f);
+		D.Life = T * Random.FRandRange(0.7f, 1.1f);
+		D.Size0 = R * 0.12f;
+		D.Size1 = R * 0.3f;
+		D.Intensity0 = 0.3f;
+		D.Color = Dust;
+		D.Spin = Random.FRandRange(0.0f, 360.0f);
+		D.Wind = 0.0f;
+		D.bSolo = true;
+		Add(D);
+	}
+	HeatHaze(At, R * 0.8f, T, 0.5f);
+	PendingLights.Add({ At, Color, 260.0f, T * 0.6f, T * 0.45f });
+}
+
+void USOFxSubsystem::Aftermath(const FVector& At, float Radius, const FLinearColor& Color, float Delay)
+{
+	// What an ability LEAVES (the rules: "lingering aftermath phase", "secondary environmental interaction effects"):
+	// dust hanging over the place and settling on the wind, motes of its light drifting up out of it and going out one
+	// by one, the air still shimmering, a glow on the ground that dies slowly.
+	const float R = FMath::Max(Radius, 40.0f);
+	for (int32 i = 0, End = FMath::Clamp(FMath::RoundToInt(R / 22.0f), 6, 22); i < End; ++i)
+	{
+		const float A = Random.FRandRange(0.0f, UE_TWO_PI), Far = R * FMath::Sqrt(Random.FRand());
+		FSOFxParticle D;
+		D.Kind = ESOFxKind::Smoke;
+		D.Position = At + FVector(FMath::Cos(A), FMath::Sin(A), 0.0f) * Far + FVector(0.0f, 0.0f, Random.FRandRange(8.0f, 40.0f));
+		D.Velocity = FVector(FMath::Cos(A), FMath::Sin(A), 0.0f) * Random.FRandRange(10.0f, 40.0f) + FVector(0.0f, 0.0f, Random.FRandRange(6.0f, 22.0f));
+		D.Drag = 0.8f;
+		D.Delay = Delay + Random.FRandRange(0.05f, 0.4f);
+		D.Life = Random.FRandRange(2.2f, 4.2f);
+		D.Size0 = R * 0.22f;
+		D.Size1 = R * Random.FRandRange(0.5f, 0.9f);
+		D.Intensity0 = Random.FRandRange(0.16f, 0.28f);
+		D.Color = Dust * Random.FRandRange(0.85f, 1.15f);
+		D.Spin = Random.FRandRange(0.0f, 360.0f);
+		D.bSolo = true;
+		Add(D);
+	}
+	for (int32 i = 0, End = FMath::Clamp(FMath::RoundToInt(R / 9.0f), 14, 60); i < End; ++i)
+	{
+		const float A = Random.FRandRange(0.0f, UE_TWO_PI), Far = R * FMath::Sqrt(Random.FRand());
+		FSOFxParticle M;
+		M.Kind = ESOFxKind::Glow;
+		M.Position = At + FVector(FMath::Cos(A), FMath::Sin(A), 0.0f) * Far + FVector(0.0f, 0.0f, Random.FRandRange(2.0f, 30.0f));
+		M.Velocity = FVector(0.0f, 0.0f, Random.FRandRange(14.0f, 60.0f)) + Random.VRand() * 10.0f;
+		M.Drag = 0.5f;
+		M.Wind = 0.5f;
+		M.Delay = Delay + Random.FRandRange(0.0f, 0.5f);
+		M.Life = Random.FRandRange(1.2f, 3.2f);
+		M.Size0 = Random.FRandRange(0.9f, 2.4f);
+		M.Size1 = M.Size0 * 0.4f;
+		M.Intensity0 = Random.FRandRange(5.0f, 12.0f);
+		M.Color = FMath::Lerp(Color, FLinearColor::White, Random.FRandRange(0.0f, 0.3f));
+		M.bSolo = true;
+		Add(M);
+	}
+	{
+		FSOFxParticle Glow;                                       // the place itself, still lit
+		Glow.Kind = ESOFxKind::Glow;
+		Glow.Position = At + FVector(0.0f, 0.0f, 3.0f);
+		Glow.Axis = FVector::UpVector;
+		Glow.bFlat = true;
+		Glow.Delay = Delay;
+		Glow.Life = 1.6f;
+		Glow.Size0 = R * 1.5f;
+		Glow.Size1 = R * 1.9f;
+		Glow.Intensity0 = 1.4f;
+		Glow.Color = Color;
+		Add(Glow);
+	}
+	HeatHaze(At + FVector(0.0f, 0.0f, 30.0f), R * 1.4f, 1.2f, 0.6f, Delay);
+	PendingLights.Add({ At + FVector(0.0f, 0.0f, 40.0f), Color, 240.0f, 1.3f, Delay });
+}
+
+void USOFxSubsystem::Push(const FVector& Point, float Radius, float Speed)
+{
+	// ("shockwave ring affecting particles ... and debris"): what hangs in the air is thrown outward by the shock as it
+	// passes, hardest at its heart; what a gun holds, what lies on a surface and the fixed lights of an effect are not
+	const float R2 = Radius * Radius;
+	for (FSOFxParticle& P : Particles)
+	{
+		const bool bLying = P.Kind == ESOFxKind::Chunk && P.bFlat && P.FloorZ > -1.0e8f;   // (a lump that came to rest: "debris remains active")
+		if (P.Delay > 0.0f || P.Anchor.IsSet() || (P.bFlat && !bLying) || P.bHold || P.bWhole || P.Length > 0.0f || P.Kind == ESOFxKind::Star || P.Kind == ESOFxKind::Cell
+			|| P.Kind == ESOFxKind::Haze)
+		{
+			continue;
+		}
+		const FVector Off = P.Position - Point;
+		const float D2 = static_cast<float>(Off.SizeSquared());
+		if (D2 >= R2 || D2 < 1.0f)
+		{
+			continue;
+		}
+		const float D = FMath::Sqrt(D2), Fall = 1.0f - D / Radius;
+		// (smoke and dust take all of it, the heavy a third)
+		const float Light = P.Kind == ESOFxKind::Smoke ? 1.0f : (P.Gravity > 500.0f || bLying ? 0.3f : 0.7f);
+		FVector Kick = (Off / D + FVector(0.0f, 0.0f, bLying ? 0.9f : 0.25f)) * Speed * Fall * Fall * Light;
+		Kick.Z = FMath::Max(Kick.Z, 0.0);                           // (never down: what hung low under a blast was driven into the ground)
+		if (bLying)
+		{
+			if (Kick.SizeSquared() < 70.0f * 70.0f)
+			{
+				continue;                                              // (too far off to lift it)
+			}
+			P.bFlat = false;                                           // (it is in the air again)
+			P.Gravity = 980.0f;
+			P.Bounce = 0.3f;
+			P.SpinRate = Random.FRandRange(-700.0f, 700.0f);
+			P.Position.Z = P.FloorZ + 1.0f;
+		}
+		P.Velocity += Kick;
+	}
+}
+
+void USOFxSubsystem::Pop(const FVector& At, const FVector& Normal, float Radius, float Delay)
+{
+	// a SECONDARY detonation: something the blast set off going a moment after it: its own flash, a small ball of fire,
+	// sparks, a puff of black smoke, its own light and its own breath of heat
+	const FSOFxLayers Layers(this);
+	const float R = FMath::Max(Radius, 20.0f);
+	FSOFxParticle Flash;
+	Flash.Kind = ESOFxKind::Glow;
+	Flash.Position = At;
+	Flash.Delay = Delay;
+	Flash.Life = 0.07f;
+	Flash.Size0 = R * 0.4f;
+	Flash.Size1 = R * 1.3f;
+	Flash.Intensity0 = 24.0f;
+	Flash.Color = FLinearColor(1.0f, 0.9f, 0.68f);
+	Flash.bSolo = true;
+	Spawn(Flash);
+	for (int32 i = 0; i < 7; ++i)
+	{
+		FSOFxParticle F;
+		F.Kind = ESOFxKind::Smoke;
+		const FVector Dir = Random.VRandCone(Normal, FMath::DegreesToRadians(80.0f));
+		F.Position = At + Dir * R * 0.15f;
+		F.Velocity = Dir * R * Random.FRandRange(1.2f, 2.4f) + FVector(0.0f, 0.0f, R * 0.5f);
+		F.Drag = 3.5f;
+		F.Delay = Delay + Random.FRandRange(0.0f, 0.03f);
+		F.Life = Random.FRandRange(0.7f, 1.3f);
+		F.Size0 = R * 0.3f;
+		F.Size1 = R * Random.FRandRange(0.8f, 1.4f);
+		F.Intensity0 = 0.9f;
+		F.Intensity1 = 0.0f;
+		F.Heat = Random.FRandRange(0.9f, 1.2f);
+		F.HeatShare = Random.FRandRange(0.35f, 0.5f);
+		const float Tone = Random.FRandRange(0.03f, 0.07f);
+		F.Color = FLinearColor(Tone * 1.15f, Tone, Tone * 0.88f);
+		F.Spin = Random.FRandRange(0.0f, 360.0f);
+		F.bSolo = true;
+		Spawn(F);
+	}
+	for (int32 i = 0; i < 7; ++i)
+	{
+		FSOFxParticle S;
+		S.Kind = ESOFxKind::Streak;
+		S.Position = At;
+		S.Velocity = Random.VRand() * R * Random.FRandRange(5.0f, 11.0f);
+		S.Gravity = 700.0f;
+		S.Drag = 2.5f;
+		S.Delay = Delay;
+		S.Life = Random.FRandRange(0.18f, 0.4f);
+		S.Size0 = S.Size1 = 1.3f;
+		S.Intensity0 = 28.0f;
+		S.Color = FMath::Lerp(Spark, FLinearColor::White, 0.4f);
+		S.Cool = 1.0f;
+		S.Streak = 0.5f;
+		Spawn(S);
+	}
+	for (int32 i = 0; i < 4; ++i)
+	{
+		FSOFxParticle M;
+		M.Kind = ESOFxKind::Smoke;
+		M.Position = At + Random.VRand() * R * 0.2f;
+		M.Velocity = Random.VRand() * R * 0.6f + FVector(0.0f, 0.0f, R * 0.9f);
+		M.Drag = 1.8f;
+		M.Delay = Delay + Random.FRandRange(0.04f, 0.12f);
+		M.Life = Random.FRandRange(1.2f, 2.4f);
+		M.Size0 = R * 0.4f;
+		M.Size1 = R * Random.FRandRange(1.4f, 2.2f);
+		M.Intensity0 = 0.6f;
+		M.Color = FLinearColor(0.1f, 0.09f, 0.08f);
+		M.Spin = Random.FRandRange(0.0f, 360.0f);
+		M.bSolo = true;
+		Spawn(M);
+	}
+	HeatHaze(At, R * 1.6f, 0.5f, 0.7f, Delay);
+	PendingLights.Add({ At, Fire, 700.0f * FMath::Sqrt(R / 50.0f), 0.16f, Delay });
+	PendingPushes.Add({ At, R * 2.2f, R * 2.0f, Delay });
 }
 
 // --- Simulation + drawing ------------------------------------------------------------------------
@@ -2382,6 +3293,43 @@ void USOFxSubsystem::Tick(float DeltaTime)
 			OnBlast.Broadcast(S.Point, S.Radius);
 		}
 	}
+	Clock += DeltaTime;
+	for (int32 i = PendingPushes.Num() - 1; i >= 0; --i)
+	{
+		PendingPushes[i].Delay -= DeltaTime;
+		if (PendingPushes[i].Delay <= 0.0f)
+		{
+			const FPendingPush S = PendingPushes[i];
+			PendingPushes.RemoveAtSwap(i, 1, EAllowShrinking::No);
+			Push(S.Point, S.Radius, S.Speed);
+		}
+	}
+	// dust in the air round the eye (the rules: "atmospheric particles visible in large environments"): a few motes
+	// drifting on the wind, where the eye is and a little ahead of it
+	if (AirAmount > 0.0f)
+	{
+		if (const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(GetWorld(), 0))
+		{
+			AirDue -= DeltaTime;
+			const FVector From = Camera->GetCameraLocation(), Ahead = Camera->GetCameraRotation().Vector();
+			while (AirDue <= 0.0f)
+			{
+				AirDue += 0.07f / FMath::Max(AirAmount, 0.05f);
+				FSOFxParticle M;
+				M.Kind = ESOFxKind::Glow;
+				M.Position = From + Ahead * Random.FRandRange(150.0f, 700.0f) + Random.VRand() * Random.FRandRange(120.0f, 520.0f);
+				M.Velocity = Random.VRand() * 6.0f + FVector(0.0f, 0.0f, Random.FRandRange(-5.0f, 3.0f));
+				M.Wind = 0.8f;
+				M.Life = Random.FRandRange(4.0f, 7.5f);
+				M.Size0 = M.Size1 = Random.FRandRange(0.5f, 1.3f);
+				M.Intensity0 = Random.FRandRange(0.35f, 0.9f);
+				M.bHold = true;
+				M.bSolo = true;
+				M.Color = FLinearColor(1.0f, 0.95f, 0.86f);
+				Add(M);
+			}
+		}
+	}
 	for (int32 i = Burns.Num() - 1; i >= 0; --i)
 	{
 		FBurn& B = Burns[i];
@@ -2408,36 +3356,40 @@ void USOFxSubsystem::Tick(float DeltaTime)
 		B.Due -= DeltaTime;
 		while (B.Due <= 0.0f)
 		{
+			const FSOFxLayers Layers(this);                          // (its embers and its smoke in layers)
 			B.Due += 0.007f / FMath::Max(Left, 0.15f);
 			const FVector Side = FVector::CrossProduct(B.Normal, FMath::Abs(B.Normal.Z) < 0.9f ? FVector::UpVector : FVector::ForwardVector).GetSafeNormal();
 			const FVector Up2 = FVector::CrossProduct(Side, B.Normal);
 			const float A = Random.FRandRange(0.0f, UE_TWO_PI), R = B.Radius * FMath::Pow(Random.FRand(), 0.7f);   // (thicker toward the middle)
 			const FVector At = B.Point + (Side * FMath::Cos(A) + Up2 * FMath::Sin(A)) * R + B.Normal * 3.0f;
-			// a lick of flame: a soft tongue standing up off the patch, short-lived and many (the flicker), orange
-			// going red (a tall bright blade on the star card stood like a spike: the owner, 2026-11-21)
+			// a FLAME: a small cloud of fire standing up off the patch, taller than it is wide, rising and burning down to
+			// nothing in a third of a second, and many of them (the flicker); its light at its root. (A tall bright blade
+			// on the star card stood like a spike: the owner, 2026-11-21; a soft streak after it was a streak.)
 			FSOFxParticle F;
-			F.Kind = ESOFxKind::Streak;
-			F.Position = At;
-			F.Axis = (B.Normal * 2.0f + FVector(0.0f, 0.0f, 1.0f) + Random.VRand() * 0.5f).GetSafeNormal();
-			F.Velocity = F.Axis * Random.FRandRange(30.0f, 70.0f);
-			F.Drag = 1.5f;
-			F.Life = Random.FRandRange(0.2f, 0.45f);
-			F.Length = Random.FRandRange(20.0f, 46.0f) * Hot * (0.5f + 0.5f * Left);
-			F.bWhole = true;
-			F.Size0 = Random.FRandRange(9.0f, 15.0f) * Hot;
-			F.Size1 = F.Size0 * 0.5f;
-			F.Intensity0 = 4.5f * Left;
+			F.Kind = ESOFxKind::Smoke;
+			F.Position = At + B.Normal * 7.0f * Hot;
+			F.Velocity = (B.Normal * 1.2f + FVector(0.0f, 0.0f, 1.0f)).GetSafeNormal() * Random.FRandRange(90.0f, 170.0f) * Hot + Random.VRand() * 14.0f;
+			F.Drag = 1.2f;
+			F.Wind = 0.6f;
+			F.Life = Random.FRandRange(0.3f, 0.52f);
+			F.Size0 = Random.FRandRange(13.0f, 22.0f) * Hot * (0.6f + 0.4f * Left);
+			F.Size1 = F.Size0 * Random.FRandRange(0.7f, 1.1f);
+			F.Tall = Random.FRandRange(1.5f, 2.3f);
+			F.Spin = Random.FRandRange(-14.0f, 14.0f);
+			F.Intensity0 = 0.5f * Left;
 			F.Intensity1 = 0.0f;
-			F.Color = FLinearColor(1.0f, Random.FRandRange(0.3f, 0.5f), 0.08f);
-			Spawn(F);
-			FSOFxParticle G; // its body: a soft glow at the root
+			F.Heat = Random.FRandRange(0.8f, 1.1f) * (0.55f + 0.45f * Left);
+			F.HeatShare = 0.9f;
+			F.Color = FLinearColor(0.05f, 0.045f, 0.04f);
+			Add(F);
+			FSOFxParticle G; // its light on the air at its root
 			G.Kind = ESOFxKind::Glow;
-			G.Position = At + B.Normal * 4.0f;
+			G.Position = At + B.Normal * 6.0f;
 			G.Velocity = B.Normal * 25.0f;
 			G.Life = Random.FRandRange(0.2f, 0.35f);
-			G.Size0 = Random.FRandRange(22.0f, 38.0f) * Hot;
+			G.Size0 = Random.FRandRange(24.0f, 40.0f) * Hot;
 			G.Size1 = G.Size0 * 1.3f;
-			G.Intensity0 = 2.8f * Left;
+			G.Intensity0 = 1.1f * Left;
 			G.Color = FLinearColor(1.0f, 0.42f, 0.1f);
 			Spawn(G);
 			if (Random.FRand() < 0.5f)
@@ -2464,7 +3416,9 @@ void USOFxSubsystem::Tick(float DeltaTime)
 				E.Life = Random.FRandRange(0.8f, 1.6f);
 				E.Size0 = E.Size1 = 1.4f;
 				E.Intensity0 = 12.0f;
-				E.Color = Spark;
+				E.Color = FMath::Lerp(Spark, FLinearColor::White, 0.25f);
+				E.Cool = 1.0f;
+				E.FloorZ = B.Normal.Z > 0.6f ? static_cast<float>(B.Point.Z) + 1.0f : E.FloorZ;   // (it falls back onto the fire's own ground and goes out)
 				Spawn(E);
 			}
 			if (Random.FRand() < 0.3f)
@@ -2484,6 +3438,9 @@ void USOFxSubsystem::Tick(float DeltaTime)
 			}
 		}
 	}
+	// the wind of the moment: it gusts, a slow swell and a quicker one
+	const FVector WindNow = Wind * (1.0f + 0.3f * FMath::Sin(Clock * 0.55f) + 0.15f * FMath::Sin(Clock * 1.9f + 1.3f));
+	TArray<FSOFxParticle> Trailed;                               // (what the burning fragments left this frame)
 	for (int32 i = Particles.Num() - 1; i >= 0; --i)
 	{
 		FSOFxParticle& P = Particles[i];
@@ -2495,6 +3452,10 @@ void USOFxSubsystem::Tick(float DeltaTime)
 				const FVector Now = P.Anchor.Gun->RigPointToWorld(P.Anchor.Local);
 				P.Position += Now - P.Anchor.Last;
 				P.Anchor.Last = Now;
+				if (P.Delay <= 0.0f && P.bFreeAtBirth)
+				{
+					P.Anchor = FSOFxAnchor();                          // (it has left the gun: the air has it now)
+				}
 			}
 			continue;
 		}
@@ -2513,7 +3474,43 @@ void USOFxSubsystem::Tick(float DeltaTime)
 		}
 		P.Velocity.Z -= P.Gravity * DeltaTime;
 		P.Velocity *= FMath::Exp(-P.Drag * DeltaTime);
+		// the wind (the rules: "wind affects smoke, dust, fog, and debris"): what is light is carried, more the longer it
+		// hangs: smoke, haze, an ember that only floats; nothing a gun holds, nothing heavy, nothing lying on a surface
+		if (!P.Anchor.IsSet() && !P.bFlat)
+		{
+			const float Takes = P.Wind >= 0.0f ? P.Wind
+				: (P.Kind == ESOFxKind::Smoke || P.Kind == ESOFxKind::Haze ? (P.Life > 0.45f ? 0.9f : 0.0f) : (P.Kind == ESOFxKind::Glow && P.Gravity < 260.0f && P.Drag > 0.4f && P.Life > 0.6f ? 0.35f : 0.0f));
+			if (Takes > 0.0f)
+			{
+				const float Share = 1.0f - FMath::Exp(-Takes * DeltaTime);
+				P.Velocity.X += (static_cast<float>(WindNow.X) - P.Velocity.X) * Share;
+				P.Velocity.Y += (static_cast<float>(WindNow.Y) - P.Velocity.Y) * Share;
+			}
+		}
 		P.Position += P.Velocity * DeltaTime;
+		P.Spin += P.SpinRate * DeltaTime;
+		if (P.Trail > 0.0f)
+		{
+			// a burning fragment's smoke: a puff left where it is, so many a second, while it still flies
+			P.TrailDue -= DeltaTime;
+			if (P.TrailDue <= 0.0f && P.Velocity.SizeSquared() > 900.0f)
+			{
+				P.TrailDue = 1.0f / P.Trail;
+				FSOFxParticle T;
+				T.Kind = ESOFxKind::Smoke;
+				T.Position = P.Position;
+				T.Velocity = P.Velocity * 0.08f + FVector(0.0f, 0.0f, 22.0f);
+				T.Drag = 1.6f;
+				T.Life = Random.FRandRange(0.7f, 1.4f);
+				T.Size0 = P.Size0 * 3.0f;
+				T.Size1 = P.Size0 * Random.FRandRange(7.0f, 12.0f);
+				T.Intensity0 = Random.FRandRange(0.26f, 0.4f);
+				T.Color = FLinearColor(0.1f, 0.095f, 0.09f) * Random.FRandRange(0.7f, 1.5f);
+				T.Spin = Random.FRandRange(0.0f, 360.0f);
+				T.bSolo = true;
+				Trailed.Add(T);
+			}
+		}
 		if (P.Bounce > 0.0f && P.Position.Z < P.FloorZ)
 		{
 			// landed: it bounces, loses most of its run, and comes to rest on the floor
@@ -2523,17 +3520,37 @@ void USOFxSubsystem::Tick(float DeltaTime)
 				P.Velocity.Z = -P.Velocity.Z * P.Bounce;
 				P.Velocity.X *= 0.55f;
 				P.Velocity.Y *= 0.55f;
-				P.Spin *= 0.5f;
+				P.SpinRate *= 0.5f;
 				if (P.Velocity.Z < 30.0f)
 				{
 					P.Velocity = FVector::ZeroVector;
 					P.Gravity = 0.0f;
 					P.Bounce = 0.0f;
+					P.SpinRate = 0.0f;
+					if (P.Kind == ESOFxKind::Chunk)
+					{
+						// a solid bit lies FLAT where it came to rest (a card still turned to the eye stood on the floor like a coin on edge)
+						P.bFlat = true;
+						P.Axis = FVector::UpVector;
+						P.Position.Z = P.FloorZ + 0.4f;
+					}
 				}
 			}
 		}
+		else if (P.Bounce <= 0.0f && P.FloorZ > -1.0e8f && P.Gravity > 0.0f && P.Position.Z < P.FloorZ)
+		{
+			// what only falls, a spark, an ember, goes out where it lands (it fell on through the ground and burned on under it)
+			P.Position.Z = P.FloorZ;
+			P.Velocity = FVector::ZeroVector;
+			P.Gravity = 0.0f;
+			P.Life = FMath::Min(P.Life, P.Age + 0.15f);
+		}
 	}
 
+	for (const FSOFxParticle& T : Trailed)
+	{
+		Add(T);
+	}
 	if (Particles.Num() == 0 && !Host.IsValid())
 	{
 		return;
@@ -2553,14 +3570,18 @@ void USOFxSubsystem::Tick(float DeltaTime)
 
 	TArray<FTransform> Transforms[static_cast<int32>(ESOFxKind::Count)];
 	TArray<float> Custom[static_cast<int32>(ESOFxKind::Count)];
-	for (const FSOFxParticle& P : Particles)
+	auto Lay = [&](const FSOFxParticle& P)
 	{
-		if (P.Delay > 0.0f)
-		{
-			continue;
-		}
 		const float A = FMath::Clamp(P.Age / FMath::Max(P.Life, 1e-4f), 0.0f, 1.0f);
-		const float Size = FMath::Lerp(P.Size0, P.Size1, A);
+		const bool bCloud = P.Kind == ESOFxKind::Smoke, bChunk = P.Kind == ESOFxKind::Chunk;
+		// (a cloud swells fast and then slowly, as a cloud does; a solid bit keeps its size and is gone small at its very end:
+		// it is cut out of its card, it cannot fade)
+		const bool bRing = P.Kind == ESOFxKind::Glow && P.Shape == 1;   // (a shock's front slows as it runs out, as a cloud does)
+		float Size = FMath::Lerp(P.Size0, P.Size1, bCloud || bRing ? 1.0f - (1.0f - A) * (1.0f - A) : A);
+		if (bChunk)
+		{
+			Size *= FMath::Min(1.0f, (1.0f - A) / 0.08f);
+		}
 		const float Intensity = P.bHold ? P.Intensity0 * FMath::Min(1.0f, A * 14.0f) * FMath::Min(1.0f, (1.0f - A) * 4.0f)
 			: FMath::Lerp(P.Intensity0, P.Intensity1, A);
 		const FVector ToEye = (Eye - P.Position).GetSafeNormal();
@@ -2572,7 +3593,8 @@ void USOFxSubsystem::Tick(float DeltaTime)
 			// Card along +Y (tail at the origin), facing the eye around its own axis.
 			const FVector Dir = (P.Length > 0.0f ? P.Axis : P.Velocity.GetSafeNormal());
 			const float Length = P.bWhole ? P.Length
-				: (P.Length > 0.0f ? FMath::Min(P.Length, P.Velocity.Size() * P.Age + 1.0f) : FMath::Clamp(P.Velocity.Size() * 0.025f, 2.0f, 42.0f));
+				: (P.Length > 0.0f ? FMath::Min(P.Length, P.Velocity.Size() * P.Age + 1.0f)
+					: FMath::Clamp(static_cast<float>(P.Velocity.Size()) * 0.025f * P.Streak, 1.5f, 42.0f * FMath::Clamp(P.Streak, 0.2f, 1.0f)));
 			T = FTransform(FRotationMatrix::MakeFromYX(Dir, ToEye).ToQuat(), P.Position - Dir * Length, FVector(1.0f, Length / 100.0f, Size / 100.0f));
 			break;
 		}
@@ -2593,15 +3615,78 @@ void USOFxSubsystem::Tick(float DeltaTime)
 				T = FTransform(FRotationMatrix::MakeFromYZ(N, Turned).ToQuat(), P.Position, FVector(Size / 100.0f));
 				break;
 			}
+			if (bCloud && P.Length > 0.0f)
+			{
+				// a cloud drawn out along its own way (a jet of fire, a tongue of it): its long side along Axis, turned to the eye about it
+				const FVector Dir = P.Axis.GetSafeNormal();
+				T = FTransform(FRotationMatrix::MakeFromZY(Dir, ToEye).ToQuat(), P.Position, FVector(Size / 100.0f, Size / 100.0f, P.Length / 100.0f));
+				break;
+			}
 		{
-			const FVector SpunUp = FQuat(ToEye, FMath::DegreesToRadians(P.Spin + A * 40.0f)).RotateVector(Up);
-			T = FTransform(FRotationMatrix::MakeFromYZ(ToEye, SpunUp).ToQuat(), P.Position, FVector(Size / 100.0f));
+			// (a flame stands: it does not turn over as it ages)
+			const FVector SpunUp = FQuat(ToEye, FMath::DegreesToRadians(P.Spin + (P.Tall > 1.01f && bCloud ? 0.0f : A * 40.0f))).RotateVector(Up);
+			FVector Scale(Size / 100.0f);
+			Scale.Z *= P.Tall;
+			if (bChunk)
+			{
+				// (a chip tumbling shows its face and then its edge)
+				Scale.X *= 0.35f + 0.65f * FMath::Abs(FMath::Cos(FMath::DegreesToRadians(P.Spin * 0.7f)));
+			}
+			T = FTransform(FRotationMatrix::MakeFromYZ(ToEye, SpunUp).ToQuat(), P.Position, Scale);
 			break;
 		}
 		}
+		FLinearColor C = P.Color;
+		if (P.Cool > 0.0f)
+		{
+			// cooling as it ages: its green and then its blue go, white-yellow to orange to red
+			const float Cold = A * P.Cool;
+			C.G *= 1.0f - 0.62f * Cold;
+			C.B *= 1.0f - 0.92f * Cold;
+		}
+		float E5 = 0.0f, E6 = A, E7 = 0.0f;
+		if (bCloud)
+		{
+			E5 = P.Heat > 0.0f ? P.Heat * FMath::Pow(FMath::Clamp(1.0f - A / FMath::Max(P.HeatShare, 0.01f), 0.0f, 1.0f), 1.3f) : 0.0f;
+			E7 = P.bFlat ? 0.5f : FMath::Clamp(Size * 0.28f, 3.0f, 60.0f);
+		}
+		else if (bChunk)
+		{
+			E5 = P.Metal;
+			E6 = static_cast<float>(P.Shape);
+		}
+		else
+		{
+			E5 = static_cast<float>(P.Shape);                       // (a soft dot's card: 1 = a ring)
+		}
 		const int32 K = static_cast<int32>(P.Kind);
 		Transforms[K].Add(T);
-		Custom[K].Append({ P.Color.R, P.Color.G, P.Color.B, Intensity });
+		Custom[K].Append({ C.R, C.G, C.B, Intensity, P.Glow, E5, E6, E7, P.Seed });
+	};
+	// The clouds are laid back to front (fire and smoke lie in one set of cards: what is nearer must cover what is
+	// further, or a ball of fire is seen through the smoke in front of it); everything else as it comes.
+	TArray<int32> Clouds;
+	for (int32 i = 0; i < Particles.Num(); ++i)
+	{
+		const FSOFxParticle& P = Particles[i];
+		if (P.Delay > 0.0f)
+		{
+			continue;
+		}
+		if (P.Kind == ESOFxKind::Smoke)
+		{
+			Clouds.Add(i);
+			continue;
+		}
+		Lay(P);
+	}
+	Clouds.Sort([this, &Eye](int32 A, int32 B)
+	{
+		return FVector::DistSquared(Particles[A].Position, Eye) > FVector::DistSquared(Particles[B].Position, Eye);
+	});
+	for (const int32 i : Clouds)
+	{
+		Lay(Particles[i]);
 	}
 
 	for (int32 K = 0; K < static_cast<int32>(ESOFxKind::Count); ++K)
@@ -2617,9 +3702,17 @@ void USOFxSubsystem::Tick(float DeltaTime)
 			continue;
 		}
 		ISM->AddInstances(Transforms[K], false, true, false);
-		for (int32 i = 0; i < Transforms[K].Num(); ++i)
+		// (every card's numbers in one go: a call an instance was a good part of the tick at four times the particles)
+		if (ISM->PerInstanceSMCustomData.Num() == Custom[K].Num())
 		{
-			ISM->SetCustomData(i, MakeArrayView(Custom[K].GetData() + i * 4, 4), false);
+			ISM->PerInstanceSMCustomData = MoveTemp(Custom[K]);
+		}
+		else
+		{
+			for (int32 i = 0; i < Transforms[K].Num(); ++i)
+			{
+				ISM->SetCustomData(i, MakeArrayView(Custom[K].GetData() + i * CardFloats, CardFloats), false);
+			}
 		}
 		ISM->MarkRenderStateDirty();
 	}

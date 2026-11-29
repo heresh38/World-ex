@@ -77,6 +77,7 @@ void ASOPlayerController::CaptureStep() {}
 void ASOPlayerController::SOBenchmark(float Seconds, int32 bQuitWhenDone) {}
 void ASOPlayerController::SOFace(const FString& Key, float Value) {}
 void ASOPlayerController::SOFxStats(int32 bReset) {}
+void ASOPlayerController::SOFxDensity(float Density) {}
 void ASOPlayerController::FinishBenchmark() {}
 void ASOPlayerController::DevTick(float DeltaTime) {}
 void ASOPlayerController::DevPreTick(float DeltaTime) {}
@@ -568,6 +569,63 @@ void ASOPlayerController::SOCaptureSeries(int32 bQuitWhenDone, int32 Set)
 		Do(0.05f, [=]() { Slow(); });
 		Snap(0.0f, TEXT("fx_08_energy_burst"));
 		Act([=]() { Normal(); });
+		// 9. a hot barrel (the owner's VFX rules, 2026-11-28: "heat haze around automatic weapons", "lingering smoke
+		// after sustained firing"): the rifle fired for two seconds from the eyes, seen as it fires, then as the trigger
+		// is let go and the smoke leaves the muzzle; and the same from beside the body
+		Do(3.0f, [=, this]() { if (ASOCharacter* H = Hero(); H && H->GetWeapon()) { H->GetWeapon()->SetAmmo(30, 120); H->HandleFirePressed(); } });
+		Snap(1.9f, TEXT("fx_09_barrel_hot"));
+		Do(0.1f, [=, this]() { if (ASOCharacter* H = Hero()) { H->HandleFireReleased(); } });
+		Snap(0.55f, TEXT("fx_10_barrel_smoke"));
+		Snap(0.7f, TEXT("fx_10b_barrel_smoke_later"));
+		Act([=]() { View(ESOViewMode::ThirdPerson); });
+		Do(2.5f, [=, this]() { if (ASOCharacter* H = Hero(); H && H->GetWeapon()) { H->GetWeapon()->SetAmmo(30, 120); H->HandleFirePressed(); } });
+		Do(2.0f, [=, this]() { if (ASOCharacter* H = Hero()) { H->HandleFireReleased(); } });
+		Snap(0.6f, TEXT("fx_11_barrel_smoke_third"));
+		Act([=]() { View(ESOViewMode::FirstPerson); });
+		// 10. a bolt of plasma landing two metres off, slowed: its arcs along the surface, then its secondary events
+		Do(1.5f, [=, this]()
+		{
+			USOFxSubsystem* X = Fx();
+			FVector Eye, F, R, U;
+			Frame(Eye, F, R, U);
+			if (X)
+			{
+				X->PlasmaImpact(Eye + F * 220.0f - R * 40.0f - U * 10.0f, -F, FLinearColor(0.3f, 0.8f, 1.0f), 1.6f);
+				X->PlasmaImpact(Eye + F * 220.0f + R * 40.0f - U * 10.0f, -F, FLinearColor(1.0f, 0.55f, 0.15f), 1.0f);
+			}
+		});
+		Do(0.03f, [=]() { Slow(); });
+		Snap(0.0f, TEXT("fx_12_plasma_lands"));
+		Act([=]() { Normal(); });
+		Do(0.12f, [=]() { Slow(); });
+		Snap(0.0f, TEXT("fx_12b_plasma_secondary"));
+		Act([=]() { Normal(); });
+		// 11. an ability's phases four metres off: its charge half way, then what it leaves
+		Do(1.5f, [=, this]()
+		{
+			USOFxSubsystem* X = Fx();
+			FVector Eye, F, R, U;
+			Frame(Eye, F, R, U);
+			if (X) { X->Charge(Ground(Eye + F * 400.0f) + FVector(0.0f, 0.0f, 100.0f), 150.0f, 0.9f, FLinearColor(0.3f, 0.8f, 1.0f)); }
+		});
+		Do(0.6f, [=]() { Slow(); });
+		Snap(0.0f, TEXT("fx_13_charge"));
+		Act([=]() { Normal(); });
+		Do(0.4f, [=, this]()
+		{
+			USOFxSubsystem* X = Fx();
+			FVector Eye, F, R, U;
+			Frame(Eye, F, R, U);
+			if (X)
+			{
+				X->Shockwave(Ground(Eye + F * 400.0f), 320.0f, FLinearColor(0.3f, 0.8f, 1.0f));
+				X->Aftermath(Ground(Eye + F * 400.0f), 260.0f, FLinearColor(0.3f, 0.8f, 1.0f), 0.3f);
+			}
+		});
+		Do(0.12f, [=]() { Slow(); });
+		Snap(0.0f, TEXT("fx_13b_impact"));
+		Act([=]() { Normal(); });
+		Snap(1.2f, TEXT("fx_13c_aftermath"));
 		Do(0.5f, []() {});
 		GetWorldTimerManager().SetTimer(CaptureTimer, this, &ASOPlayerController::CaptureStep, 0.02f, true);
 		return;
@@ -5529,15 +5587,22 @@ void ASOPlayerController::SOFxStats(int32 bReset)
 	{
 		return;
 	}
-	const FString Line = FString::Printf(TEXT("FXCOST particles %d (peak %d of %d), tick %.2f ms (peak %.2f), gave way %d, frame %.1f ms | rain splashes %d, sheets %d"),
+	// (the graphics card's own time for the frame: lit clouds laid over one another are what an effect costs there)
+	const FString Line = FString::Printf(TEXT("FXCOST particles %d (peak %d of %d), tick %.2f ms (peak %.2f), gave way %d, frame %.1f ms, GPU %.1f ms | rain splashes %d, sheets %d"),
 		Fx->GetNumParticles(), Fx->GetPeakParticles(), USOFxSubsystem::MaxParticles, Fx->GetLastTickMs(), Fx->GetPeakTickMs(), Fx->GetDropped(),
-		FApp::GetDeltaTime() * 1000.0, Weather ? Weather->GetNumSplashes() : 0, Weather ? Weather->GetNumCurtains() : 0);
+		FApp::GetDeltaTime() * 1000.0, FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles(0)), Weather ? Weather->GetNumSplashes() : 0, Weather ? Weather->GetNumCurtains() : 0);
 	UE_LOG(LogShatteredOrbit, Display, TEXT("%s"), *Line);
 	ClientMessage(Line);
 	if (bReset)
 	{
 		Fx->ResetStats();
 	}
+}
+
+void ASOPlayerController::SOFxDensity(float Density)
+{
+	USOFxSubsystem::Density = FMath::Clamp(Density, 0.0f, 2.0f);
+	ClientMessage(FString::Printf(TEXT("effect layers: %.2f"), USOFxSubsystem::Density));
 }
 
 void ASOPlayerController::SOFace(const FString& Key, float Value)

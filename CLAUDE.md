@@ -1381,6 +1381,53 @@ in gold (`ASOWeapon::IsSovereign`, `USOFxSubsystem::SovereignFlash / SovereignTr
 cost is measured (`SOFxStats`; a full pool gives way in O(1)). Tests `ShatteredOrbit.Fx.ExplosivesGoOff`,
 `ExplosivesChain`, `SovereignSignature`; pictures `SOCaptureSeries 1 43` (range, files `SO_fx3_*`) and `44` (on
 `/Game/Maps/L_Meridian`: its props and its storm).
+**Pass 4: the owner's VFX rules** (2026-11-28, `docs/art/VFX_RULES.md`; state line by line in `EFFECTS.md`, keep it
+honest). What an effect is MADE of changed: (1) a CLOUD is LIT (`ESOFxKind::Smoke` draws `/Game/FX/M_SOFxCloud`:
+default lit, translucent, volumetric directional lighting, each card round under the light, its outline four octaves of
+noise that turn inside it with its age and eat it away from its rim; smoke, dust and mist take the sun, the sky and the
+effect's own lights, so a particle's `Color` is what it is made of, an albedo: soot .03-.09, a column .06-.17, dust
+.46, gun smoke .7; `Glow` = its own light for a vapour that shines), and it carries FIRE: `Heat` (1 = white-hot at its
+heart) burns down over `HeatShare` of its life through yellow, orange and red in its own folds and what is left IS its
+smoke: a fireball, a jet (`Length` > 0 draws a cloud out along `Axis`), a flame (`Tall`), a muzzle's ball of burning
+gas are clouds with heat, never lights; the clouds are laid back to front each frame. (2) A solid bit is SOLID
+(`ESOFxKind::Chunk`, `M_SOFxChunk`: masked, lit and shadowed as the world is; `Shape` 0 a shard cut six ways by its
+seed, 1 a casing; `Metal`; `SpinRate`; it lies FLAT where it comes to rest and a later shock lifts it: debris, chips,
+clods, splinters, casings). (3) The air is BENT (`ESOFxKind::Haze`, `M_SOFxHaze`: 2D-offset refraction, a pool or, its
+colour's red 1, a ring: `HeatHaze`, `Shimmer`, a blast's shell, the muzzle's ring of pressure). (4) Loose matter comes
+in LAYERS (`USOFxSubsystem::Spawn` while an `FSOFxLayers` scope is open: three more with every loose particle, two with
+smoke, each its own size, speed, life, turn and shade; never a thing drawn once: `bSolo`, a fixed `Length`, a floor to
+bounce on, a star, a cell, a haze; `Density`, dev console `SOFxDensity`); the pool holds 6,000. (5) Every card carries
+EIGHT numbers to its material (`CardFloats`: colour 0..2, how much 3, its own light 4, then a cloud's fire now 5, age
+6, how far from a surface it is whole 7; a chunk's metal 5, shape 6; a soft dot's ring 5). With them: `Blast(Fire)` in
+stages (flash, fireball, pressure, debris, two to five secondary detonations `Pop`, smoke, fire; `Push` throws what
+hangs in the air outward, never down); a kinetic gun's hot barrel (`ASOWeapon::BarrelHeat`: haze held over it while it
+fires, `BarrelSmoke` as the trigger is let go); a heavy round's tracer (`Tracer(..., Wake)`); energy guns' `Arcs`, shed
+motes and secondary events where a bolt lands; an ability's phases (`Charge` for every wind-up of 0.12 s and more from
+`ASOCombatCharacter::OnAbilityWindUp`, `Aftermath` in the slam's, the pulse's, the strike's and the brace's `Show`);
+the guns' own lights breathing and flaring (`USOGunRigComponent::SetGlowLevel`); the weather's wind (a fifth of it) and
+air (`SetWind`, `SetAir`, handed over in `ASOPlayerController::PlayerTick`: the weather knows nothing of the effects)
+and a blast's lash through the plants (`USOWeatherSubsystem::Shock`). Lessons: an UNLIT smoke card is a black ball by
+day and glows by night, however it is shaped; a cloud's noise must die before its card's rim or the card's corners
+show; fire drawn as additive discs is a light, not fire; five thin blades from beside a gun, and sparks at their full
+streak under four times the layers, are a spray of rays (`Streak` scales a spark's tail: specks .3-.6; a muzzle's
+sparks are `bSolo`); streaks laid end to end along the ground are dashes from a man's height: a shock's front is ONE
+ring card (a soft dot's `Shape` 1); nine jets alike at once are the petals of a flower; a trail's puffs 16 a second are
+a string of beads; a shock that pushed down drove low smoke into the ground, and what only falls needs a floor to go
+out on (`FloorZ` with no `Bounce`); the first blast of a session drew a dark square the size of its scorch for a few
+frames (the mark's material was first drawn at the moment of use and the engine drew its stand-in): everything an
+effect is drawn with is made in `USOFxSubsystem::OnWorldBeginPlay`; the weather's wind is 2.5 to 11 m/s, at which smoke
+is gone sideways before it is seen. Import `SO_IMPORT_ONLY=fx` (all), `fxcloud` (the cloud and the solid bit alone),
+`haze`; an import re-saves the other effect assets and the base materials: restore what did not change (`git
+checkout`). Measured: at 1920 x 1080 on this machine, the busiest moment of set 43: 3,187 particles at the peak, 1.25
+ms of game-thread work at the worst, frames 9-11 ms. A card's SHAPE must never come from the engine's per-instance
+random (it belongs to the card's place in the list, re-sorted every frame: puffs swapped shapes several times a second,
+the owner's "like in 10-20 fps"): a particle's own `Seed`, custom data 8 (`_fx_stable_seed`). Open: in a dark level a
+blast's flash whites out the picture (the exposure is opened up; the effects' light is made for daylight). Tests
+`ShatteredOrbit.Fx.ABlastIsStaged`, `LooseMatterComesInLayers`, `ShockAndWindMoveWhatHangs`,
+`AHotBarrelShimmersAndSmokes`; pictures set 41's `fx_05` to `fx_13c`, set 43. Open (the rules' PARTs): no true volume,
+cloth, cracks and soot, a plant bent where it is hit, rain lit by the world, anything far off, the creatures' ranged
+moves' impacts, moving light IN a gun's emissive, levels of detail, a mid-range card's measure; nothing judged in
+motion by the owner yet.
 **The armoury** (I / Tab: `USOInventoryWidget`, C++ only; rebuilt 2026-11-16 on the owner's word: "upgrade it ready
 for a triple a game release on steam"; ORGANISED on 2026-11-21 on their reference screen
 `art/reference/ui/armoury_arsenal.webp`, "how to better organize weapons and other things we need like an inventory to

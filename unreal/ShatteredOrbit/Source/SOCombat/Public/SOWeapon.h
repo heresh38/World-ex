@@ -89,6 +89,8 @@ public:
 	 *  they fly faster; full heat: the gun vents by itself and cannot fire until it has. */
 	bool HasHeat() const;
 	float GetHeat() const { return Heat; }
+	/** How warm a kinetic gun's barrel is from its own fire (what is seen only: the haze over it, the smoke after). */
+	float GetBarrelHeat() const { return BarrelHeat; }
 	bool IsVenting() const;
 	/** A gun that condenses its rounds from the reserve instead of reloading (USOWeaponData::RefillTime). */
 	bool Condenses() const;
@@ -247,6 +249,13 @@ protected:
 	/** A light gun's heat: bolts fired in the burst running now (a long one vents by itself when it ends). */
 	int32 HeatShots = 0;
 	float LastBoltTime = -100.0f;
+	/** A kinetic gun's BARREL (what is seen only; the owner's VFX rules, 2026-11-28: "heat haze around automatic
+	 *  weapons", "lingering smoke after sustained firing"): it warms with every round, by how slowly the gun fires (a
+	 *  rifle's is hot a second and a half into a burst, a marksman's after two rounds), and cools between. Hot, the air
+	 *  over it shimmers while it fires; when the trigger is let go smoke leaves the muzzle and drifts off on the wind. */
+	float BarrelHeat = 0.0f;
+	float BarrelHazeDue = 0.0f;
+	bool bBarrelSmokeDue = false;
 	/** Thermal accumulation (above): the heat now, the heat as the shot being shown left the gun, when it last fired,
 	 *  and until when it vents. Each machine that fires or shows the gun runs it (the server's is the one that counts). */
 	float Heat = 0.0f;

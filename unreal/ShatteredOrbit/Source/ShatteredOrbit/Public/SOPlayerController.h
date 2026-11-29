@@ -45,6 +45,11 @@ public:
 	UFUNCTION(Exec)
 	void SOFxStats(int32 bReset = 0);
 
+	/** Dev: how dense the effects' layers are (USOFxSubsystem::Density): 1 = as made (every loose particle brings three
+	 *  more with it), 0 = none. To see what the layers cost and what they give. */
+	UFUNCTION(Exec)
+	void SOFxDensity(float Density = 1.0f);
+
 	virtual void PlayerTick(float DeltaTime) override;
 
 protected:

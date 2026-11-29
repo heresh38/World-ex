@@ -116,6 +116,8 @@ void USOAbility_Guard::Show(ASOCombatCharacter* User, const FSOAbilityGrant& Gra
 		// a ring of rising light round the body: its own player sees it come up all round the view
 		const FVector Feet = User->GetActorLocation() - FVector(0.0f, 0.0f, User->GetSimpleCollisionHalfHeight());
 		Fx->Ward(Feet, User->GetSimpleCollisionHalfHeight() * 2.0f, User->GetAbilityColor());
+		// (and what it leaves: its light still drifting up round the body a while)
+		Fx->Aftermath(Feet, 95.0f, User->GetAbilityColor(), 0.25f);
 	}
 }
 
@@ -127,6 +129,9 @@ void USOAbility_Slam::Show(ASOCombatCharacter* User, const FSOAbilityGrant& Gran
 	{
 		const FVector Feet = User->GetActorLocation() - FVector(0.0f, 0.0f, User->GetSimpleCollisionHalfHeight());
 		Fx->Shockwave(Feet, Grant.Range, User->GetAbilityColor());
+		// its AFTERMATH (the owner's VFX rules, 2026-11-28: "lingering aftermath phase", "secondary environmental
+		// interaction"): the dust it raised hanging over the place, its light drifting up out of the ground
+		Fx->Aftermath(Feet, Grant.Range * 0.8f, User->GetAbilityColor(), 0.3f);
 	}
 }
 
@@ -201,6 +206,7 @@ void USOAbility_Pulse::Show(ASOCombatCharacter* User, const FSOAbilityGrant& Gra
 	{
 		const FVector Feet = User->GetActorLocation() - FVector(0.0f, 0.0f, User->GetSimpleCollisionHalfHeight());
 		Fx->Shockwave(Feet, Grant.Radius, User->GetAbilityColor()); // as far as it reaches
+		Fx->Aftermath(Feet, Grant.Radius * 0.7f, User->GetAbilityColor(), 0.3f);
 	}
 }
 

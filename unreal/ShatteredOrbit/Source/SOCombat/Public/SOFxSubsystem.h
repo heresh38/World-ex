@@ -17,8 +17,10 @@ enum class ESOFxKind : uint8
 	Glow,   // additive soft dot (embers, sparks seen head-on)
 	Streak, // additive card stretched along the velocity (tracers, spark streaks)
 	Star,   // additive muzzle-flash star, along a direction
-	Smoke,  // translucent soft dot (dust, smoke, blood mist)
+	Smoke,  // a CLOUD, lit by the world and by the effect's own lights: smoke, dust, mist, and fire that burns down into its smoke (Heat)
 	Cell,   // a hexagonal cell of light (a shield's skin), lying on the surface it was hit on
+	Haze,   // the air bent by heat or by pressure: nothing of its own is drawn, what lies behind it shimmers
+	Chunk,  // a solid bit, lit and shadowed as the world is: a shard of debris, a chip, a clod, a splinter, a spent casing
 	Count
 };
 
@@ -58,6 +60,21 @@ struct FSOFxParticle
 	bool bWhole = false; // a streak drawn at its whole Length from the start (it lies where it is, it does not grow out of a muzzle)
 	float FloorZ = -1.0e9f; // a floor it lands on (casings, debris): below it, it bounces and comes to rest
 	float Bounce = 0.0f;    // how much of its fall it keeps on landing (0: no floor, it falls through)
+	float Wind = -1.0f;     // how hard the wind takes it, 1/s (-1: as its kind does: smoke and haze drift, a spark does not)
+	float Trail = 0.0f;     // smoke it leaves behind it as it flies, puffs a second (a burning fragment)
+	float TrailDue = 0.0f;
+	bool bSolo = false;     // one thing, drawn once: never given its layers (USOFxSubsystem::Spawn)
+	bool bFreeAtBirth = false; // held to its gun only until it appears (smoke that leaves a muzzle and drifts)
+	float Glow = 0.0f;      // its own light in its own colour: a vapour that shines, a fragment still hot (0: it only takes the world's light)
+	float Heat = 0.0f;      // a cloud: the FIRE in it as it is born (1: white-hot at its heart); it burns down over HeatShare of its life and what is left is its smoke
+	float HeatShare = 0.45f;
+	float Cool = 0.0f;      // a spark, an ember: cooling as it ages, white-yellow to orange to red (1: all the way)
+	float Streak = 1.0f;    // scale on a streak's own length from its speed (a micro spark's is short)
+	float SpinRate = 0.0f;  // degrees a second it turns (a chip tumbling through the air)
+	float Tall = 1.0f;      // a card's height to its width (a flame stands taller than it is wide, a splinter is long)
+	float Metal = 0.0f;     // a chunk: bare metal (brass, steel) that glints, not a lump that only takes light
+	uint8 Shape = 0;        // a chunk: 0 a shard, 1 a casing
+	float Seed = -1.0f;     // its own shape, kept for its life (given as it is added: -1 = not yet)
 };
 
 /**
@@ -140,7 +157,7 @@ public:
 
 	/** A tracer from the muzzle to where the round lands, at the round's speed (cm/s). */
 	void Tracer(const FVector& From, const FVector& To, float Speed, const FLinearColor& Color = FLinearColor(1.0f, 0.74f, 0.4f), float Width = 2.2f,
-		float Length = 380.0f, bool bBolt = false);
+		float Length = 380.0f, bool bBolt = false, float Wake = 0.0f);
 
 	/** What a slow projectile looks like in flight and where it lands. */
 	enum class ETrail : uint8 { Rocket, Acid, Bile, Brood };
@@ -227,6 +244,40 @@ public:
 
 	void Spawn(const FSOFxParticle& Particle);
 
+	// --- The owner's VFX rules (docs/art/VFX_RULES.md, 2026-11-28) -------------------------------------------------
+	/** How dense the LAYERS are (Spawn): 1 = the rules' "increase particle density by 300 %", 0 = none (every particle
+	 *  as it was thrown). The dev console's SOFxDensity; a setting for a slower machine. */
+	static float Density;
+	/** The air bent by heat At for Life seconds: a shimmer about Size cm across, rising (an explosion's centre, a hot
+	 *  barrel, a vent). Strength 1 = an explosion's. Held to a gun's point by Anchor. */
+	void HeatHaze(const FVector& At, float Size, float Life, float Strength = 1.0f, float Delay = 0.0f, const FSOFxAnchor& Anchor = FSOFxAnchor());
+	/** Smoke that lingers at a muzzle after sustained fire: wisps leaving it for Seconds and drifting off on the wind
+	 *  (Amount 1 = a rifle's after a long burst). Each wisp starts at the muzzle wherever the gun is by then (Anchor). */
+	void BarrelSmoke(const FVector& Muzzle, const FVector& Dir, float Seconds, float Amount, const FSOFxAnchor& Anchor = FSOFxAnchor());
+	/** An ability CHARGING at At for Time seconds: motes of its light gathering from Radius round it, a core that
+	 *  grows, dust drawn in along the ground under it. */
+	void Charge(const FVector& At, float Radius, float Time, const FLinearColor& Color);
+	/** What an ability leaves: dust hanging and settling over Radius, motes of its light drifting up, the air still
+	 *  shimmering, a glow that dies slowly. Delay seconds from now. */
+	void Aftermath(const FVector& At, float Radius, const FLinearColor& Color, float Delay = 0.0f);
+	/** A shock passing: every loose particle within Radius of Point is thrown outward (Speed cm/s at the centre,
+	 *  nothing at the rim): smoke, dust, embers, what an earlier blast left in the air. */
+	void Push(const FVector& Point, float Radius, float Speed);
+	/** The wind (cm/s): what smoke, dust, haze and light debris drift on. The weather sets it; a calm day's by default. */
+	void SetWind(const FVector& InWind) { Wind = InWind; }
+	FVector GetWind() const { return Wind; }
+	/** Dust in the air round the eye, 0 none .. 1 (a level's own: a real player's controller turns it on). */
+	void SetAir(float Amount) { AirAmount = Amount; }
+	int32 GetNumHazes() const;
+	/** (tests) How many of a kind are in the pool (bAliveOnly: not those still waiting their turn), how many clouds
+	 *  still have fire in them, how many solid bits lie flat where they came to rest, how many lights are lit, and the
+	 *  middle of a kind's alive ones. */
+	int32 GetNumOfKind(ESOFxKind Kind, bool bAliveOnly = false) const;
+	int32 GetNumBurning() const;
+	int32 GetNumLying() const;
+	int32 GetNumLights() const;
+	FVector GetCentreOfKind(ESOFxKind Kind) const;
+
 	int32 GetNumParticles() const { return Particles.Num(); }
 	int32 PlasmaBolts = 0;
 	int32 Slugs = 0;
@@ -243,13 +294,14 @@ public:
 	void ResetStats() { PeakTickMs = 0.0f; PeakParticles = 0; Dropped = 0; }
 
 	/** Hard caps (past the particles' cap one of the furthest through its life gives way). */
-	static constexpr int32 MaxParticles = 1500;
+	static constexpr int32 MaxParticles = 6000;
 	static constexpr int32 MaxDecals = 64;
 
 	//~ UTickableWorldSubsystem
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 	virtual void Deinitialize() override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -346,4 +398,36 @@ private:
 	int32 NextLight = 0;
 	int32 ImpactsPlayed = 0;
 	FRandomStream Random{ 1337 };
+
+	/** The pool's own add (Spawn lays a particle's layers on top of it). */
+	void Add(const FSOFxParticle& Particle);
+	/** While an effect that throws loose matter is being made (FLayers in the .cpp): Spawn gives each loose particle
+	 *  its layers. */
+	int32 Layering = 0;
+	friend struct FSOFxLayers;
+	FVector Wind = FVector(55.0f, 24.0f, 0.0f);
+	float AirAmount = 0.0f;
+	float AirDue = 0.0f;
+	float Clock = 0.0f;
+	struct FPendingPush
+	{
+		FVector Point;
+		float Radius, Speed, Delay;
+	};
+	TArray<FPendingPush> PendingPushes;
+	/** A secondary detonation: a small fireball of its own, Delay seconds from now. */
+	void Pop(const FVector& At, const FVector& Normal, float Radius, float Delay);
+	/** Light stepping out from a point in jagged chains (the rules: "electrical arcs"): Count of them, each reaching about
+	 *  Reach cm, within Cone degrees of Normal; Hug 0..1 keeps them along the surface Normal faces. */
+	void Arcs(const FVector& At, const FVector& Normal, float Reach, int32 Count, const FLinearColor& Color, float Delay = 0.0f, float Cone = 80.0f, float Hug = 0.0f);
+	/** The air bent for an instant at one place (an energy gun's muzzle, a bolt landing): one pool of it, not a rising column. */
+	void Shimmer(const FVector& At, float Size, float Life, float Strength, float Delay = 0.0f);
+};
+
+/** Open while an effect throws loose matter: every loose particle spawned meanwhile brings its layers. */
+struct FSOFxLayers
+{
+	USOFxSubsystem* Fx;
+	explicit FSOFxLayers(USOFxSubsystem* In) : Fx(In) { ++Fx->Layering; }
+	~FSOFxLayers() { --Fx->Layering; }
 };

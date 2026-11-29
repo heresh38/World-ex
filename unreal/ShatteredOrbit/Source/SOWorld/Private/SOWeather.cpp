@@ -192,6 +192,7 @@ void USOWeatherSubsystem::Tick(float DeltaTime)
 		Look = Lerp(From, To, S);
 	}
 
+	ShockGust = FMath::Max(0.0f, ShockGust - DeltaTime * 1.3f);
 	// wind: a slowly wandering direction, gusts that come and go
 	WindAngle += (Smooth(Time * 0.01f, 7) - 0.5f) * DeltaTime * 0.08f;
 	const float GustRaw = Smooth(Time * (0.18f + Look.Gusts * 0.3f), 11) * 0.7f + Smooth(Time * 0.9f, 13) * 0.3f;
@@ -223,7 +224,8 @@ void USOWeatherSubsystem::ApplyEnvironment(float DeltaTime)
 		UKismetMaterialLibrary::SetScalarParameterValue(World, Params, TEXT("WindX"), WindVelocity.X / 100.0f);
 		UKismetMaterialLibrary::SetScalarParameterValue(World, Params, TEXT("WindY"), WindVelocity.Y / 100.0f);
 		UKismetMaterialLibrary::SetScalarParameterValue(World, Params, TEXT("Wind"), WindVelocity.Size() / 100.0f);
-		UKismetMaterialLibrary::SetScalarParameterValue(World, Params, TEXT("Gust"), Gust);
+		// (a blast's shock on top of the weather's own gusts: the plants lash and settle)
+		UKismetMaterialLibrary::SetScalarParameterValue(World, Params, TEXT("Gust"), FMath::Min(1.8f, Gust + ShockGust * 1.3f));
 		UKismetMaterialLibrary::SetScalarParameterValue(World, Params, TEXT("Wetness"), Wetness);
 		UKismetMaterialLibrary::SetScalarParameterValue(World, Params, TEXT("Rain"), Look.Rain);
 	}
@@ -416,8 +418,10 @@ bool USOWeatherSubsystem::EnsureHost()
 	Host = A;
 	Motes = MakeISM(TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/MI_FxGlow.MI_FxGlow"), true, 4);
 	RainStreaks = MakeISM(TEXT("/Game/FX/SM_FX_Streak.SM_FX_Streak"), TEXT("/Game/FX/MI_FxStreak.MI_FxStreak"), true, 4);
-	Steam = MakeISM(TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/MI_FxSmoke.MI_FxSmoke"), true, 4);
-	Smoke = MakeISM(TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/MI_FxSmoke.MI_FxSmoke"), true, 4);
+	// (steam and smoke are CLOUDS, lit by the sun, the sky and whatever burns near them: the owner's VFX rules,
+	// 2026-11-28, "weather particles interact with world lighting"; unlit they glowed pale at night)
+	Steam = MakeISM(TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/M_SOFxCloud.M_SOFxCloud"), true, 4);
+	Smoke = MakeISM(TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/M_SOFxCloud.M_SOFxCloud"), true, 4);
 	SplashRings = MakeISM(TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/MI_FxGlow.MI_FxGlow"), true, 4);
 	SplashDrops = MakeISM(TEXT("/Game/FX/SM_FX_Streak.SM_FX_Streak"), TEXT("/Game/FX/MI_FxStreak.MI_FxStreak"), true, 4);
 	Curtains = MakeISM(TEXT("/Game/FX/SM_FX_Quad.SM_FX_Quad"), TEXT("/Game/FX/MI_FxSmoke.MI_FxSmoke"), true, 4);

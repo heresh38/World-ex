@@ -538,6 +538,9 @@ void USOGunRigComponent::Dress(const FSOWeaponInstance& Instance)
 	}
 	const USOLootTables* Tables = USOLootLibrary::GetTables();
 	const USOWeaponData* Data = Tables ? Tables->LoadArchetype(Instance.Archetype) : nullptr;
+	GlowMaterials.Reset();
+	GlowBase.Reset();
+	GlowLevel = 1.0f;
 
 	// Optic on the rail (data.js SIGHTS; gun_attach.glb ATT_<id>).
 	if (Optic)
@@ -647,11 +650,29 @@ void USOGunRigComponent::Dress(const FSOWeaponInstance& Instance)
 				}
 				MID->SetVectorParameterValue(TEXT("BaseColorTint"), SlotGlow);
 				MID->SetVectorParameterValue(TEXT("EmissiveColor"), SlotGlow);
+				GlowMaterials.Add(MID);
+				GlowBase.Add(MID->K2_GetScalarParameterValue(TEXT("EmissiveStrength")));
 			}
 			else
 			{
 				MID->SetVectorParameterValue(TEXT("BaseColorTint"), BodyColor);
 			}
+		}
+	}
+}
+
+void USOGunRigComponent::SetGlowLevel(float Level)
+{
+	if (FMath::Abs(Level - GlowLevel) < 0.012f)
+	{
+		return;                                                  // (nothing the eye would see: no material is touched)
+	}
+	GlowLevel = Level;
+	for (int32 i = 0; i < GlowMaterials.Num(); ++i)
+	{
+		if (UMaterialInstanceDynamic* MID = GlowMaterials[i])
+		{
+			MID->SetScalarParameterValue(TEXT("EmissiveStrength"), GlowBase[i] * Level);
 		}
 	}
 }

@@ -12,6 +12,9 @@ void USOAbility_Strike::Show(ASOCombatCharacter* User, const FSOAbilityGrant& Gr
 	if (USOFxSubsystem* Fx = User->GetWorld() ? User->GetWorld()->GetSubsystem<USOFxSubsystem>() : nullptr)
 	{
 		Fx->Sweep(User->GetAimOrigin(), User->GetAimDirection(), Grant.Range, Grant.Angle, User->GetAbilityColor());
+		// (what the blow leaves in the air in front of it: its light going out, the dust it stirred)
+		const FVector Feet = User->GetActorLocation() - FVector(0.0f, 0.0f, User->GetSimpleCollisionHalfHeight());
+		Fx->Aftermath(Feet + Heading(User) * Grant.Range * 0.55f, FMath::Max(Grant.Range * 0.5f, 60.0f), User->GetAbilityColor(), 0.12f);
 	}
 }
 

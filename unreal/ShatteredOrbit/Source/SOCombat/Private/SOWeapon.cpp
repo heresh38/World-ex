@@ -594,7 +594,8 @@ void ASOWeapon::PlayShotEffects(const FVector& Origin, const FVector& Aim, int32
 			else if (Arch.Contains(TEXT("sniper")) || Arch.Contains(TEXT("scout")) || Arch.Contains(TEXT("bolt")) || Arch.Contains(TEXT("lance"))) { Style = USOFxSubsystem::EFlash::Long; }
 			else if (Arch.Contains(TEXT("hmg")) || Arch.Contains(TEXT("lmg")) || Arch.Contains(TEXT("heavy"))) { Style = USOFxSubsystem::EFlash::Heavy; }
 			else if (Arch.Contains(TEXT("smg")) || Arch.Contains(TEXT("sidearm")) || Arch.Contains(TEXT("pistol")) || Arch.Contains(TEXT("handcannon")) || Arch.Contains(TEXT("revolver"))) { Style = USOFxSubsystem::EFlash::Short; }
-			Fx->MuzzleFlash(Muzzle, Aim, (bFirstPerson ? 0.6f : 1.0f) * (Data->Projectile == ESOProjectileKind::Rocket ? 1.8f : 1.0f), bFirstPerson,
+			// (larger than it was: the owner's VFX rules, 2026-11-28, "larger muzzle flashes with multiple flash layers")
+			Fx->MuzzleFlash(Muzzle, Aim, (bFirstPerson ? 0.85f : 1.25f) * (Data->Projectile == ESOProjectileKind::Rocket ? 1.8f : 1.0f), bFirstPerson,
 				FlashColor, bThroughScope, Style);
 		}
 		if (Data->Projectile == ESOProjectileKind::Round && Data->WeaponClass == ESOWeaponClass::Kinetic)
@@ -612,6 +613,21 @@ void ASOWeapon::PlayShotEffects(const FVector& Origin, const FVector& Aim, int32
 			const float FloorZ = World->LineTraceSingleByChannel(Floor, Port, Port - FVector(0.0f, 0.0f, 400.0f), ECC_Visibility, FloorParams)
 				? static_cast<float>(Floor.ImpactPoint.Z) + 0.8f : static_cast<float>(Port.Z) - 400.0f;
 			Fx->Casing(Port, Out, Up, Holder->GetVelocity(), FMath::Clamp(FMath::Sqrt(Data->Damage / 25.0f), 0.7f, 1.6f), FloorZ);
+			// (its barrel warms: more by a round the slower the gun fires)
+			BarrelHeat = FMath::Min(1.6f, BarrelHeat + FMath::Clamp(Data->GetShotInterval() * 0.8f, 0.05f, 0.5f));
+			bBarrelSmokeDue = true;
+			if (BarrelHeat > 0.75f && World->GetTimeSeconds() >= BarrelHazeDue && !bThroughScope && Rig->IsBuilt())
+			{
+				// hot: the air over the barrel shimmers while it fires, held to the gun (faint from its own eyes: it lies between them and the sights)
+				BarrelHazeDue = World->GetTimeSeconds() + 0.3f;
+				const FTransform Frame = Rig->GetComponentTransform();
+				const FVector Back = Muzzle - Frame.GetUnitAxis(EAxis::X) * 12.0f + Frame.GetUnitAxis(EAxis::Z) * 4.0f;
+				FSOFxAnchor Hold;
+				Hold.Gun = this;
+				Hold.Local = Frame.InverseTransformPosition(Back);
+				Hold.Last = Back;
+				Fx->HeatHaze(Back, bFirstPerson ? 12.0f : 22.0f, 0.55f, (bFirstPerson ? 0.25f : 0.6f) * FMath::Min(BarrelHeat, 1.2f), 0.0f, Hold);
+			}
 		}
 	}
 
@@ -704,8 +720,10 @@ void ASOWeapon::PlayShotEffects(const FVector& Origin, const FVector& Aim, int32
 			}
 			if (Pellet < 4 || Pellet % 2 == 0) // shotguns: not every pellet needs its own tracer
 			{
-				// (a round is a thin short line)
-				Fx->Tracer(Muzzle, End, Speed, Data->TracerColor, 2.0f, 340.0f, false);
+				// (a round is a thin short line; a heavy one, a marksman's or an anti-materiel gun's, a thicker and longer
+				// one with a bead of fire at its head and the air it tore standing behind it)
+				const float Heavy = Dirs.Num() == 1 ? FMath::Clamp((Data->Damage - 50.0f) / 90.0f, 0.0f, 1.4f) : 0.0f;
+				Fx->Tracer(Muzzle, End, Speed, Data->TracerColor, 2.0f + Heavy * 1.4f, 340.0f * (1.0f + Heavy * 0.6f), false, Heavy > 0.15f ? 0.6f + Heavy : 0.0f);
 			}
 			if (bHit)
 			{
@@ -1354,6 +1372,39 @@ void ASOWeapon::Tick(float DeltaSeconds)
 			PlayEventSound(TEXT("overheat"));
 		}
 		HeatShots = 0;
+	}
+
+	// The gun's own lights are ALIVE (the owner's VFX rules, 2026-11-28: "animated emissive materials"): they breathe,
+	// each gun on its own beat, flare as a round leaves and settle again in a quarter of a second
+	if (World && Rig && World->GetNetMode() != NM_DedicatedServer)
+	{
+		const float Now = World->GetTimeSeconds();
+		const float Since = Now - LastShotTime;
+		const float Flare = Since >= 0.0f && Since < 0.25f ? FMath::Square(1.0f - Since / 0.25f) * 1.5f : 0.0f;
+		Rig->SetGlowLevel(1.0f + 0.08f * FMath::Sin(Now * 2.6f + (GetUniqueID() % 97) * 0.37f) + Flare);
+	}
+
+	// A kinetic gun's barrel cools; and as the trigger is let go after fire enough to heat it, smoke leaves the muzzle
+	// (each wisp from where the muzzle is by then, then the wind has it).
+	if (World && (BarrelHeat > 0.0f || bBarrelSmokeDue))
+	{
+		BarrelHeat = FMath::Max(0.0f, BarrelHeat - 0.2f * DeltaSeconds);
+		if (bBarrelSmokeDue && World->GetTimeSeconds() - LastShotTime > 0.24f)
+		{
+			bBarrelSmokeDue = false;
+			USOFxSubsystem* Fx = World->GetSubsystem<USOFxSubsystem>();
+			const ASOCombatCharacter* Carrier = GetHolder();
+			if (Fx && Carrier && BarrelHeat > 0.3f && Rig && Rig->IsBuilt() && Rig->GetAttachParent() && World->GetNetMode() != NM_DedicatedServer)
+			{
+				const FVector Muzzle = Rig->GetMuzzleLocation();
+				const FTransform Frame = Rig->GetComponentTransform();
+				FSOFxAnchor Hold;
+				Hold.Gun = this;
+				Hold.Local = Frame.InverseTransformPosition(Muzzle);
+				Hold.Last = Muzzle;
+				Fx->BarrelSmoke(Muzzle, Frame.GetUnitAxis(EAxis::X), 0.7f + 1.5f * FMath::Min(BarrelHeat, 1.3f), FMath::Min(BarrelHeat, 1.3f) * (Carrier->IsFirstPersonView() ? 0.6f : 1.0f), Hold);
+			}
+		}
 	}
 
 	// A gun with a cluster of barrels (a part named `spin`) turns it while it fires: up to speed in a few shots, and

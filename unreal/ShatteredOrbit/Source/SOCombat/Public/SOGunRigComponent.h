@@ -4,6 +4,8 @@
 #include "Components/SceneComponent.h"
 #include "SOGunRigComponent.generated.h"
 
+class UMaterialInstanceDynamic;
+
 class UStaticMesh;
 class UStaticMeshComponent;
 class USOWeaponData;
@@ -123,6 +125,9 @@ public:
 	void ApplyPose(const FSOReloadPose& Pose);
 	/** The turn of a rotary gun's barrel cluster (the part named `spin`), radians about the bore. */
 	void SetBarrelSpin(float Radians) { BarrelSpin = Radians; }
+	/** The gun's own lights (its `gun_glow*` slots) against how they were dressed (1 = as dressed): they breathe, and
+	 *  flare as a round leaves (ASOWeapon::Tick; the owner's VFX rules, 2026-11-28: "animated emissive materials"). */
+	void SetGlowLevel(float Level);
 
 	/** World-space muzzle position. */
 	FVector GetMuzzleLocation() const;
@@ -224,6 +229,12 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> PartComponents;
+
+	/** The gun's lit materials and how bright each was dressed (SetGlowLevel scales them). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> GlowMaterials;
+	TArray<float> GlowBase;
+	float GlowLevel = 1.0f;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Spare;
